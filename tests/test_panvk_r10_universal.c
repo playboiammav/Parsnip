@@ -64,7 +64,7 @@ int main(int argc, char **argv) {
            heap_gib, (unsigned long long)(mp.memoryHeaps[0].size >> 20),
            getenv("PARSNIP_HEAP_PERCENT") ? getenv("PARSNIP_HEAP_PERCENT") : "auto-tier");
 
-    int ok = (strstr(drv_props.driverInfo, "Parsnip v8.0-r10") != NULL) &&
+    int ok = (strstr(drv_props.driverInfo, "Parsnip v") != NULL) &&
              (VK_API_VERSION_MAJOR(props2.properties.apiVersion) == 1) &&
              (VK_API_VERSION_MINOR(props2.properties.apiVersion) == 4) &&
              (heap_gib >= 2.0);

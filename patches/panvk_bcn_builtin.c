@@ -1178,9 +1178,12 @@ static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateDevice(
     return res;
 }
 
+static __thread int g_bcn_gipa_depth = 0;
+
 static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateInstance(
     const VkInstanceCreateInfo* ci, const VkAllocationCallbacks* alloc, VkInstance* pInst) {
     if (!g_real_create_instance) return VK_ERROR_INITIALIZATION_FAILED;
+    g_bcn_gipa_depth++;
     VkResult res = g_real_create_instance(ci, alloc, pInst);
     if (res == VK_SUCCESS && pInst && *pInst) {
         VkInstance inst = *pInst;
@@ -1203,6 +1206,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateInstance(
         d.get_phys_fmt_props2_khr = (PFN_vkGetPhysicalDeviceFormatProperties2KHR)g_real_gipa(inst, "vkGetPhysicalDeviceFormatProperties2KHR");
         store_inst(&d);
     }
+    g_bcn_gipa_depth--;
     return res;
 }
 
@@ -1247,7 +1251,10 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL bcn_GetInstanceProcAddr(VkInstan
         return (PFN_vkVoidFunction)bcn_CmdBlitImage2;
     if (strcmp(pName, "vkCmdDrawMultiEXT") == 0) return (PFN_vkVoidFunction)bcn_CmdDrawMultiEXT;
     if (strcmp(pName, "vkCmdDrawMultiIndexedEXT") == 0) return (PFN_vkVoidFunction)bcn_CmdDrawMultiIndexedEXT;
-    return g_real_gipa ? g_real_gipa(inst, pName) : NULL;
+    g_bcn_gipa_depth++;
+    PFN_vkVoidFunction fn = g_real_gipa ? g_real_gipa(inst, pName) : NULL;
+    g_bcn_gipa_depth--;
+    return fn;
 }
 
 extern const char *pan_kmod_kbase_atom_layout_name(void) __attribute__((weak));
@@ -1332,7 +1339,7 @@ static void parsnip_log_session(VkPhysicalDevice phys, const InstanceData *inst)
     time_t now = time(NULL);
     const char *layout = pan_kmod_kbase_atom_layout_name ? pan_kmod_kbase_atom_layout_name() : "mtk72";
     fprintf(f,
-            "=== Parsnip v8.0-r10 Session (ts=%ld) ===\n"
+            "=== Parsnip v9.0-r11 Session (ts=%ld) ===\n"
             "  GPU:         %s (vendor=0x%04x device=0x%04x API=%u.%u.%u)\n"
             "  AtomLayout:  %s\n"
             "  Env:         BCN=%s SPOOF=%s SYNC=%s NOAFBC=%s HEAP_PCT=%s\n",
@@ -1346,7 +1353,7 @@ static void parsnip_log_session(VkPhysicalDevice phys, const InstanceData *inst)
             getenv("PARSNIP_SPOOF") ? getenv("PARSNIP_SPOOF") : "none",
             getenv("PARSNIP_SYNC_SUBMIT") ? getenv("PARSNIP_SYNC_SUBMIT") : "0(async)",
             getenv("PANVK_NOAFBC") ? getenv("PANVK_NOAFBC") : "0",
-            getenv("PARSNIP_HEAP_PERCENT") ? getenv("PARSNIP_HEAP_PERCENT") : "0.75(default)");
+            getenv("PARSNIP_HEAP_PERCENT") ? getenv("PARSNIP_HEAP_PERCENT") : "auto-tier");
     fclose(f);
 }
 
@@ -1361,8 +1368,41 @@ panvk_bcn_wrap_hal_device(hwvulkan_device_t *hal_dev)
     if (env && strcmp(env, "0") == 0)
         return;
 
+    /* Already wrapped via dual-mode vk_icdGetInstanceProcAddr in vk_android_hal_open */
+    if (hal_dev->CreateInstance == bcn_CreateInstance ||
+        hal_dev->GetInstanceProcAddr == bcn_GetInstanceProcAddr)
+        return;
+
     g_real_gipa = hal_dev->GetInstanceProcAddr;
     g_real_create_instance = hal_dev->CreateInstance;
     hal_dev->CreateInstance = bcn_CreateInstance;
     hal_dev->GetInstanceProcAddr = bcn_GetInstanceProcAddr;
+}
+
+HIDDEN PFN_vkVoidFunction
+panvk_bcn_icd_get_instance_proc_addr(VkInstance instance, const char *pName,
+                                     PFN_vkGetInstanceProcAddr real_gipa)
+{
+    if (g_bcn_gipa_depth > 0)
+        return real_gipa ? real_gipa(instance, pName) : NULL;
+
+    parsnip_load_env_file();
+
+    const char *env = getenv("PANVK_BCN");
+    if (env && strcmp(env, "0") == 0)
+        return real_gipa ? real_gipa(instance, pName) : NULL;
+
+    if (real_gipa) {
+        g_real_gipa = real_gipa;
+        if (!g_real_create_instance)
+            g_real_create_instance = (PFN_vkCreateInstance)real_gipa(VK_NULL_HANDLE, "vkCreateInstance");
+    }
+
+    if (pName && strcmp(pName, "vkCreateInstance") == 0)
+        return (PFN_vkVoidFunction)bcn_CreateInstance;
+
+    g_bcn_gipa_depth++;
+    PFN_vkVoidFunction fn = bcn_GetInstanceProcAddr(instance, pName);
+    g_bcn_gipa_depth--;
+    return fn;
 }
