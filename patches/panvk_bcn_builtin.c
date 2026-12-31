@@ -9,12 +9,14 @@
  */
 #define _GNU_SOURCE
 #include <android/log.h>
+#include <ctype.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define VK_USE_PLATFORM_ANDROID_KHR
 #include <vulkan/vulkan.h>
@@ -1069,6 +1071,8 @@ static VKAPI_ATTR void VKAPI_CALL bcn_GetPhysicalDeviceFormatProperties2(VkPhysi
     if (fp) patch_fmt_props(fmt, &fp->formatProperties);
 }
 
+static void parsnip_log_session(VkPhysicalDevice phys, const InstanceData *inst);
+
 static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateDevice(
     VkPhysicalDevice phys, const VkDeviceCreateInfo* ci, const VkAllocationCallbacks* alloc, VkDevice* pDev) {
     InstanceData inst;
@@ -1173,6 +1177,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateDevice(
             }
         }
         store_dev(&dev);
+        parsnip_log_session(phys, &inst);
     }
     return res;
 }
@@ -1249,9 +1254,111 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL bcn_GetInstanceProcAddr(VkInstan
     return g_real_gipa ? g_real_gipa(inst, pName) : NULL;
 }
 
+extern const char *pan_kmod_kbase_atom_layout_name(void) __attribute__((weak));
+
+static bool g_env_loaded = false;
+static bool g_session_logged = false;
+
+static void parsnip_trim(char *s) {
+    char *p = s;
+    while (*p && isspace((unsigned char)*p)) p++;
+    if (p != s) memmove(s, p, strlen(p) + 1);
+    size_t len = strlen(s);
+    while (len > 0 && isspace((unsigned char)s[len - 1])) s[--len] = '\0';
+    if (len >= 2 && ((s[0] == '"' && s[len - 1] == '"') || (s[0] == '\'' && s[len - 1] == '\''))) {
+        s[len - 1] = '\0';
+        memmove(s, s + 1, len - 1);
+    }
+}
+
+static void parsnip_load_env_file(void) {
+    if (g_env_loaded) return;
+    g_env_loaded = true;
+    const char *paths[2] = {
+        "/sdcard/Download/parsnip_env.txt",
+        "/data/local/tmp/parsnip_env.txt",
+    };
+    const char *custom = getenv("PARSNIP_ENV_FILE");
+    FILE *f = (custom && custom[0]) ? fopen(custom, "r") : NULL;
+    for (int i = 0; !f && i < 2; ++i) f = fopen(paths[i], "r");
+    if (!f) return;
+
+    char line[512];
+    while (fgets(line, sizeof(line), f)) {
+        parsnip_trim(line);
+        if (!line[0] || line[0] == '#') continue;
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        char *k = line;
+        char *v = eq + 1;
+        parsnip_trim(k);
+        parsnip_trim(v);
+        if (!k[0]) continue;
+
+        const char *target = k;
+        if (strcasecmp(k, "heap_memory_percent") == 0) target = "PARSNIP_HEAP_PERCENT";
+        else if (strcasecmp(k, "spoof") == 0) target = "PARSNIP_SPOOF";
+        else if (strcasecmp(k, "bcn") == 0) target = "PANVK_BCN";
+        else if (strcasecmp(k, "sync") == 0) target = "PARSNIP_SYNC_SUBMIT";
+        else if (strcasecmp(k, "noafbc") == 0) target = "PANVK_NOAFBC";
+        else if (strcasecmp(k, "log") == 0) target = "PARSNIP_LOG";
+        else if (strcasecmp(k, "atom_layout") == 0) target = "PARSNIP_ATOM_LAYOUT";
+        else if (strcasecmp(k, "bc_force_emu") == 0) target = "PARSNIP_BC_FORCE_EMU";
+        else if (strcasecmp(k, "bc_mip_priority") == 0) target = "PARSNIP_BC_MIP_PRIORITY";
+
+        setenv(target, v, 0);
+    }
+    fclose(f);
+}
+
+static void parsnip_log_session(VkPhysicalDevice phys, const InstanceData *inst) {
+    const char *log_env = getenv("PARSNIP_LOG");
+    if (!log_env || strcmp(log_env, "1") != 0) return;
+    pthread_mutex_lock(&g_mutex);
+    if (g_session_logged) { pthread_mutex_unlock(&g_mutex); return; }
+    g_session_logged = true;
+    pthread_mutex_unlock(&g_mutex);
+
+    VkPhysicalDeviceProperties props;
+    memset(&props, 0, sizeof(props));
+    if (inst->get_phys_props) inst->get_phys_props(phys, &props);
+    apply_parsnip_spoof(&props);
+
+    const char *custom_log = getenv("PARSNIP_LOG_FILE");
+    FILE *f = (custom_log && custom_log[0]) ? fopen(custom_log, "a") : NULL;
+    if (!f) f = fopen("/sdcard/Download/parsnip_log.txt", "a");
+    if (!f) f = fopen("/data/local/tmp/parsnip_log.txt", "a");
+    if (!f) return;
+
+    time_t now = time(NULL);
+    const char *layout = pan_kmod_kbase_atom_layout_name ? pan_kmod_kbase_atom_layout_name() : "mtk72";
+    fprintf(f,
+            "=== Parsnip v5.0-r7 Session (ts=%ld) ===\n"
+            "  GPU:         %s (vendor=0x%04x device=0x%04x API=%u.%u.%u)\n"
+            "  AtomLayout:  %s\n"
+            "  Env:         BCN=%s SPOOF=%s SYNC=%s NOAFBC=%s HEAP_PCT=%s\n",
+            (long)now,
+            props.deviceName, props.vendorID, props.deviceID,
+            VK_API_VERSION_MAJOR(props.apiVersion),
+            VK_API_VERSION_MINOR(props.apiVersion),
+            VK_API_VERSION_PATCH(props.apiVersion),
+            layout,
+            getenv("PANVK_BCN") ? getenv("PANVK_BCN") : "1(default)",
+            getenv("PARSNIP_SPOOF") ? getenv("PARSNIP_SPOOF") : "none",
+            getenv("PARSNIP_SYNC_SUBMIT") ? getenv("PARSNIP_SYNC_SUBMIT") : "0(async)",
+            getenv("PANVK_NOAFBC") ? getenv("PANVK_NOAFBC") : "0",
+            getenv("PARSNIP_HEAP_PERCENT") ? getenv("PARSNIP_HEAP_PERCENT") : "0.75(default)");
+    fclose(f);
+}
+
+static void parsnip_log_session(VkPhysicalDevice phys, const InstanceData *inst);
+
 HIDDEN void
 panvk_bcn_wrap_hal_device(hwvulkan_device_t *hal_dev)
 {
+    parsnip_load_env_file();
+
     const char *env = getenv("PANVK_BCN");
     if (env && strcmp(env, "0") == 0)
         return;

@@ -81,3 +81,13 @@ Furthermore, `pan_kmod_kbase_ioctl` dispatches DRM syncobj ioctls by `_IOC_NR(op
 - **Valhall `v9` FP16 & Placed Memory:** Enabled `shaderFloat16` and `shaderFmaFloat16` for `PAN_ARCH >= 9` alongside already-active `shaderInt16`, `storageBuffer16BitAccess`, and `VK_EXT_map_memory_placed`.
 - **Geometry Shaders (`geometryShader`):** Confirmed upstream Mesa 27's compute-emulated GS (`enable_gs_xfb` / `poly_gs_info`) is wired exclusively in `csf/panvk_vX_cmd_draw.c` (CSF queues only) and absent in `jm/`; kept honestly gated (`false`) on JM.
 - **Smart Native BC1–BC3 Detection, HUD Clarity & Auto-Versioned Cache:** `panvk_bcn_builtin.c` checks real hardware `textureCompressionBC` + `SAMPLED_IMAGE_BIT` before emulating BC1–BC3 (`PARSNIP_BC_FORCE_EMU=1` override), appends ` (Parsnip)` to `deviceName` when `PARSNIP_SPOOF` is unset, sets `driverInfo` to `Mesa 27.0.0-devel (Parsnip v4.0-r6)`, and mixes `"Parsnip-v4.0-r6"` into `pipelineCacheUUID` / disk shader cache keys.
+
+---
+
+## v5.0 (`r7`) Multi-SoC, Dynamic Heap & Config Additions
+
+- **Multi-SoC `base_jd_atom` Auto-Probe (`kbase_kmod.c`):** Lazily probes `mtk72` (`stride=72`, `jc@+0x08`, `anum@+0x30`, `core_req@+0x34`), `arm72` (`stride=72`, `jc@+0x00`), and `arm64` (`stride=64`, `jc@+0x00`) using a 1-page `SAME_VA` `WRITE_VALUE_ZERO` probe atom and caches the verified layout process-wide (`PARSNIP_ATOM_LAYOUT=auto|mtk72|arm72|arm64`).
+- **Fault Propagation & Clean Teardown (`kbase_kmod.c`):** Async event reader logs any `ev_code != 1` fault to `parsnip_log.txt` while still signaling waiters to prevent deadlocks; `kbase_kmod_dev_destroy` drains in-flight atoms (up to 250 ms) before stopping the reader thread.
+- **Placed-Memory Safe Guard (`kbase_kmod.c`):** `kbase_kmod_bo_mmap` safely handles `MAP_FIXED` requests for `VK_EXT_map_memory_placed` without crashing on address mismatches.
+- **Dynamic Phone-RAM-Scaled GPU Heap (`panvk_physical_device.c`):** Uses `sysinfo()` total RAM × `PARSNIP_HEAP_PERCENT` (default `0.75`, clamped `[0.30, 0.90]`) — reporting `5.61 GiB` on 8 GB phones (`3.74 GiB` at `0.50`).
+- **Auto-Config & Diagnostic Logger (`panvk_bcn_builtin.c`):** Loads `/sdcard/Download/parsnip_env.txt` (fallback `/data/local/tmp/parsnip_env.txt`) early in `vk_android_hal_open` with `setenv(..., 0)` so explicit emulator env vars take precedence, and writes clean session diagnostics when `PARSNIP_LOG=1`.

@@ -132,7 +132,7 @@ int main(int argc, char **argv) {
            props2.properties.limits.timestampComputeAndGraphics ? "YES" : "NO");
 
     int hud_ok = (strstr(props2.properties.deviceName, "(Parsnip)") != NULL) &&
-                 (strstr(drv_props.driverInfo, "Parsnip v4.0-r6") != NULL) &&
+                 (strstr(drv_props.driverInfo, "Parsnip v") != NULL) &&
                  vk12.shaderFloat16 && f2.features.shaderInt16 && vk11.storageBuffer16BitAccess && has_placed;
     if (!hud_ok) { fprintf(stderr, "HUD/Feature check failed!\n"); return 1; }
 

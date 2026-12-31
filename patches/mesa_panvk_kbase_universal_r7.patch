@@ -1171,10 +1171,20 @@ index 0e7a6ce..856b52a 100644
  struct panvk_pool_properties {
     /* BO flags to use in the pool */
 diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
-index 9c14f7f..8bf9481 100644
+index 9c14f7f..4b05b5e 100644
 --- a/src/panfrost/vulkan/panvk_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_physical_device.c
-@@ -66,22 +66,21 @@
+@@ -31,6 +31,9 @@
+ #include "panvk_entrypoints.h"
+ #include "panvk_image.h"
+ #include "panvk_instance.h"
++#include <sys/sysinfo.h>
++#include <stdlib.h>
++
+ #include "panvk_physical_device.h"
+ #include "panvk_wsi.h"
+ 
+@@ -66,22 +69,21 @@
  
  PER_ARCH_FUNCS(6);
  PER_ARCH_FUNCS(7);
@@ -1205,7 +1215,7 @@ index 9c14f7f..8bf9481 100644
     int fd = open(path, O_RDWR | O_CLOEXEC);
     if (fd < 0) {
        return panvk_errorf(instance, VK_ERROR_INCOMPATIBLE_DRIVER,
-@@ -116,15 +115,16 @@ get_drm_device_ids(struct panvk_physical_device *device,
+@@ -116,15 +118,16 @@ get_drm_device_ids(struct panvk_physical_device *device,
                     drmDevicePtr drm_device)
  {
     struct stat st;
@@ -1224,17 +1234,17 @@ index 9c14f7f..8bf9481 100644
        if (stat(drm_device->nodes[DRM_NODE_PRIMARY], &st)) {
           return vk_errorf(instance, VK_ERROR_INITIALIZATION_FAILED,
                            "failed to query primary node stat");
-@@ -149,6 +149,9 @@ init_shader_caches(struct panvk_physical_device *device,
+@@ -149,6 +152,9 @@ init_shader_caches(struct panvk_physical_device *device,
     _mesa_blake3_update(&blake3_ctx, &device->kmod.dev->props.gpu_id,
                       sizeof(device->kmod.dev->props.gpu_id));
  
-+   static const char parsnip_ver[] = "Parsnip-v4.0-r6";
++   static const char parsnip_ver[] = "Parsnip-v5.0-r7";
 +   _mesa_blake3_update(&blake3_ctx, parsnip_ver, sizeof(parsnip_ver));
 +
     unsigned char blake3[BLAKE3_KEY_LEN];
     _mesa_blake3_final(&blake3_ctx, blake3);
  
-@@ -164,7 +167,7 @@ init_shader_caches(struct panvk_physical_device *device,
+@@ -164,7 +170,7 @@ init_shader_caches(struct panvk_physical_device *device,
     assert(len == sizeof(renderer) - 1);
  
     char timestamp[BLAKE3_HEX_LEN];
@@ -1243,7 +1253,39 @@ index 9c14f7f..8bf9481 100644
  
     const uint64_t driver_flags = pan_get_compiler_flags(pan_arch(gpu_id));
     device->vk.disk_cache = disk_cache_create(renderer, timestamp, driver_flags);
-@@ -403,8 +406,6 @@ panvk_physical_device_init(struct panvk_physical_device *device,
+@@ -226,10 +232,30 @@ get_device_heaps(struct panvk_physical_device *device,
+    int host_coherent_not_cached_idx = -1;
+    int host_cached_not_coherent_idx = -1;
+ 
+-   const uint64_t heap_size =
++   uint64_t heap_size =
+       os_get_gpu_heap_size(instance->drirc.misc.heap_memory_percent,
+                            &instance->drirc.misc.heap_memory_percent);
+ 
++   /* Dynamic Android RAM-scaled GPU heap (default 75% of total RAM, clamped [30%, 90%]) */
++   {
++      struct sysinfo si;
++      if (sysinfo(&si) == 0 && si.totalram > 0) {
++         double pct = 0.75;
++         const char *env_pct = getenv("PARSNIP_HEAP_PERCENT");
++         if (env_pct && env_pct[0]) {
++            double parsed = atof(env_pct);
++            if (parsed > 1.0 && parsed <= 100.0) parsed /= 100.0;
++            if (parsed > 0.0) pct = parsed;
++         }
++         if (pct < 0.30) pct = 0.30;
++         if (pct > 0.90) pct = 0.90;
++         uint64_t total_ram = (uint64_t)si.totalram * (uint64_t)si.mem_unit;
++         uint64_t scaled = (uint64_t)((double)total_ram * pct) & ~((1ULL << 20) - 1ULL);
++         if (scaled >= (512ULL << 20))
++            heap_size = scaled;
++      }
++   }
++
+    device->memory.heap_count = 1;
+    device->memory.heaps[0] = (VkMemoryHeap){
+       .size = heap_size,
+@@ -403,8 +429,6 @@ panvk_physical_device_init(struct panvk_physical_device *device,
     }
  
     switch (arch) {
@@ -1252,7 +1294,7 @@ index 9c14f7f..8bf9481 100644
     case 11:
     case 14:
        if (!os_get_option("PAN_I_WANT_A_BROKEN_VULKAN_DRIVER")) {
-@@ -416,6 +417,9 @@ panvk_physical_device_init(struct panvk_physical_device *device,
+@@ -416,6 +440,9 @@ panvk_physical_device_init(struct panvk_physical_device *device,
        }
        break;
  
@@ -1310,7 +1352,7 @@ index b428348..b5aa934 100644
     if (!device->kmod.dev) {
        result = panvk_errorf(instance, VK_ERROR_OUT_OF_HOST_MEMORY,
 diff --git a/src/panfrost/vulkan/panvk_vX_physical_device.c b/src/panfrost/vulkan/panvk_vX_physical_device.c
-index c342e59..b78d47e 100644
+index c342e59..412d996 100644
 --- a/src/panfrost/vulkan/panvk_vX_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_vX_physical_device.c
 @@ -97,7 +97,7 @@ panvk_per_arch(get_physical_device_extensions)(
@@ -1394,7 +1436,7 @@ index c342e59..b78d47e 100644
     snprintf(properties->driverName, VK_MAX_DRIVER_NAME_SIZE, "panvk");
     snprintf(properties->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
 -            "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
-+            "Mesa " PACKAGE_VERSION " (Parsnip v4.0-r6)");
++            "Mesa " PACKAGE_VERSION " (Parsnip v5.0-r7)");
  
     if (instance->drirc.misc.enable_gs_xfb) {
        properties->maxGeometryShaderInvocations = 32;
@@ -1553,10 +1595,10 @@ index 11b8564..5ce9ffb 100644
        return result;
 diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
 new file mode 100644
-index 0000000..438219c
+index 0000000..ce73b3f
 --- /dev/null
 +++ b/src/panfrost/lib/kmod/kbase_kmod.c
-@@ -0,0 +1,1248 @@
+@@ -0,0 +1,1415 @@
 +/*
 + * SPDX-License-Identifier: MIT
 + * Copyright (c) 2026 Ammar Ashraf (playboiammav)
@@ -2298,7 +2340,24 @@ index 0000000..438219c
 +   struct kbase_kmod_dev *kdev = container_of(dev, struct kbase_kmod_dev, base);
 +   kbase_unregister_dev(kdev);
 +   if (kdev->reader_started) {
++      /* Drain any in-flight atoms cleanly (up to 250 ms) before teardown */
++      struct timespec ts;
++      clock_gettime(CLOCK_REALTIME, &ts);
++      ts.tv_nsec += 250000000L;
++      if (ts.tv_nsec >= 1000000000L) {
++         ts.tv_sec += 1;
++         ts.tv_nsec -= 1000000000L;
++      }
 +      pthread_mutex_lock(&kdev->submit_lock);
++      for (;;) {
++         bool any = false;
++         for (int i = 1; i < 256; ++i) {
++            if (kdev->atom_in_flight[i]) { any = true; break; }
++         }
++         if (!any) break;
++         if (pthread_cond_timedwait(&kdev->atom_cond, &kdev->submit_lock, &ts) == ETIMEDOUT)
++            break;
++      }
 +      kdev->reader_stop = true;
 +      pthread_mutex_unlock(&kdev->submit_lock);
 +      if (kdev->wakeup_efd >= 0) {
@@ -2469,12 +2528,20 @@ index 0000000..438219c
 +kbase_kmod_bo_mmap(struct pan_kmod_bo *bo, int prot, int flags, void *host_addr)
 +{
 +   struct kbase_kmod_bo *kbo = container_of(bo, struct kbase_kmod_bo, base);
-+   (void)flags; (void)host_addr;
++   int real_prot = prot ? prot : (PROT_READ | PROT_WRITE);
++
++   if (host_addr && (flags & MAP_FIXED)) {
++      if (kbo->cpu_ptr == host_addr)
++         return kbo->cpu_ptr;
++      void *p = mmap(host_addr, (size_t)bo->size, real_prot,
++                     MAP_SHARED | MAP_FIXED, bo->dev->fd, (off_t)kbo->cookie);
++      return p; /* MAP_FAILED handled cleanly by caller without asserting */
++   }
 +
 +   if (kbo->cpu_ptr && kbo->cpu_ptr != MAP_FAILED)
 +      return kbo->cpu_ptr;
 +
-+   void *ptr = mmap(NULL, (size_t)bo->size, prot ? prot : (PROT_READ | PROT_WRITE),
++   void *ptr = mmap(NULL, (size_t)bo->size, real_prot,
 +                    MAP_SHARED, bo->dev->fd, (off_t)kbo->cookie);
 +   if (ptr == MAP_FAILED)
 +      return MAP_FAILED;
@@ -2558,6 +2625,8 @@ index 0000000..438219c
 +
 +/* ==================== Async Event Reader Thread & Job Submit ==================== */
 +
++static void kbase_log_fault_file(uint8_t anum, uint32_t ev_code);
++
 +static void *
 +kbase_event_reader_main(void *arg)
 +{
@@ -2584,6 +2653,7 @@ index 0000000..438219c
 +            if (ev_code != 1) {
 +               mesa_loge("kbase_event_reader: atom=%u finished with event_code=0x%x",
 +                         (unsigned)anum, ev_code);
++               kbase_log_fault_file(anum, ev_code);
 +            }
 +            uint64_t seq = 0;
 +            pthread_mutex_lock(&kdev->submit_lock);
@@ -2609,9 +2679,153 @@ index 0000000..438219c
 +   return NULL;
 +}
 +
++enum kbase_atom_layout_id {
++   KBASE_ATOM_MTK72 = 0,
++   KBASE_ATOM_ARM72 = 1,
++   KBASE_ATOM_ARM64 = 2,
++};
++
++struct kbase_atom_spec {
++   const char *name;
++   uint32_t stride;
++   uint32_t off_jc;
++   uint32_t off_udata;
++   uint32_t off_anum;
++   uint32_t off_prio;
++   uint32_t off_core_req;
++};
++
++static const struct kbase_atom_spec kbase_atom_specs[3] = {
++   { "mtk72", 72, 0x08, 0x10, 0x30, 0x31, 0x34 },
++   { "arm72", 72, 0x00, 0x08, 0x28, 0x29, 0x2c },
++   { "arm64", 64, 0x00, 0x08, 0x28, 0x29, 0x2c },
++};
++
++static pthread_mutex_t g_atom_probe_lock = PTHREAD_MUTEX_INITIALIZER;
++static bool g_atom_probed = false;
++static enum kbase_atom_layout_id g_atom_layout = KBASE_ATOM_MTK72;
++
++const char *pan_kmod_kbase_atom_layout_name(void);
++const char *
++pan_kmod_kbase_atom_layout_name(void)
++{
++   return kbase_atom_specs[g_atom_layout].name;
++}
++
++static void
++kbase_pack_atom(uint8_t *buf, const struct kbase_atom_spec *sp,
++                uint64_t jc, uint64_t udata0, uint8_t anum, uint32_t core_req)
++{
++   memset(buf, 0, sp->stride);
++   memcpy(buf + sp->off_jc, &jc, 8);
++   memcpy(buf + sp->off_udata, &udata0, 8);
++   buf[sp->off_anum] = anum;
++   buf[sp->off_prio] = 0;
++   memcpy(buf + sp->off_core_req, &core_req, 4);
++}
++
++static void
++kbase_probe_atom_layout_once(struct kbase_kmod_dev *kdev)
++{
++   pthread_mutex_lock(&g_atom_probe_lock);
++   if (g_atom_probed) {
++      pthread_mutex_unlock(&g_atom_probe_lock);
++      return;
++   }
++
++   const char *env = getenv("PARSNIP_ATOM_LAYOUT");
++   if (env && strcmp(env, "mtk72") == 0) {
++      g_atom_layout = KBASE_ATOM_MTK72;
++      g_atom_probed = true;
++      pthread_mutex_unlock(&g_atom_probe_lock);
++      return;
++   } else if (env && strcmp(env, "arm72") == 0) {
++      g_atom_layout = KBASE_ATOM_ARM72;
++      g_atom_probed = true;
++      pthread_mutex_unlock(&g_atom_probe_lock);
++      return;
++   } else if (env && strcmp(env, "arm64") == 0) {
++      g_atom_layout = KBASE_ATOM_ARM64;
++      g_atom_probed = true;
++      pthread_mutex_unlock(&g_atom_probe_lock);
++      return;
++   }
++
++   /* Runtime WRITE_VALUE_ZERO probe on a temporary 1-page SAME_VA buffer */
++   union kbase_ioctl_mem_alloc ma;
++   memset(&ma, 0, sizeof(ma));
++   ma.in.va_pages = 1;
++   ma.in.commit_pages = 1;
++   ma.in.flags = KBASE_MEM_FLAGS_SAME_VA;
++   if (ioctl(kdev->base.fd, (int)KBASE_IOCTL_MEM_ALLOC, &ma) == 0) {
++      uint8_t *p = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED,
++                        kdev->base.fd, (off_t)ma.out.gpu_va);
++      if (p != MAP_FAILED) {
++         uint64_t base_va = (uint64_t)(uintptr_t)p;
++         uint64_t target_va = base_va + 0x100;
++         for (int idx = 0; idx < 3; ++idx) {
++            const struct kbase_atom_spec *sp = &kbase_atom_specs[idx];
++            memset(p, 0, 0x120);
++            uint64_t sentinel = 0x1122334455667788ULL;
++            memcpy(p + 0x100, &sentinel, 8);
++            p[0x10] = (2 << 1) | 1; /* 64b WRITE_VALUE job */
++            p[0x12] = 1;            /* index = 1 */
++            memcpy(p + 0x20, &target_va, 8);
++            uint32_t wtype = 3;     /* ZERO */
++            memcpy(p + 0x28, &wtype, 4);
++            __sync_synchronize();
++
++            uint8_t atom[80];
++            kbase_pack_atom(atom, sp, base_va, 0x50524F4245000000ULL | (uint64_t)(idx + 1),
++                            (uint8_t)(idx + 1), 0x00000042U);
++            struct kbase_ioctl_job_submit js = {
++               .addr = (uint64_t)(uintptr_t)atom,
++               .nr_atoms = 1,
++               .stride = sp->stride,
++            };
++            if (ioctl(kdev->base.fd, (int)KBASE_IOCTL_JOB_SUBMIT, &js) == 0) {
++               struct pollfd pfd = { .fd = kdev->base.fd, .events = POLLIN };
++               if (poll(&pfd, 1, 500) > 0) {
++                  uint8_t ev[24];
++                  ssize_t n = read(kdev->base.fd, ev, sizeof(ev));
++                  uint32_t ev_code = 0;
++                  if (n >= 4) memcpy(&ev_code, ev, 4);
++                  uint64_t after = 0;
++                  memcpy(&after, p + 0x100, 8);
++                  if (ev_code == 1 && after == 0) {
++                     g_atom_layout = (enum kbase_atom_layout_id)idx;
++                     break;
++                  }
++               }
++            }
++         }
++         munmap(p, 4096);
++      }
++   }
++
++   g_atom_probed = true;
++   pthread_mutex_unlock(&g_atom_probe_lock);
++}
++
++static void
++kbase_log_fault_file(uint8_t anum, uint32_t ev_code)
++{
++   const char *l = getenv("PARSNIP_LOG");
++   if (!l || strcmp(l, "1") != 0) return;
++   FILE *f = fopen("/sdcard/Download/parsnip_log.txt", "a");
++   if (!f) f = fopen("/data/local/tmp/parsnip_log.txt", "a");
++   if (f) {
++      fprintf(f, "[kbase_fault] atom=%u event_code=0x%x layout=%s\n",
++              (unsigned)anum, ev_code, pan_kmod_kbase_atom_layout_name());
++      fclose(f);
++   }
++}
++
 +static int
 +kbase_submit_jc(struct kbase_kmod_dev *kdev, struct drm_panfrost_submit *sub)
 +{
++   kbase_probe_atom_layout_once(kdev);
++
 +   if (sub->in_sync_count > 0 && sub->in_syncs) {
 +      const uint32_t *in_syncs = (const uint32_t *)(uintptr_t)sub->in_syncs;
 +      kbase_sync_wait(kdev, in_syncs, sub->in_sync_count, INT64_MAX,
@@ -2662,22 +2876,17 @@ index 0000000..438219c
 +      kdev->atom_seq[anum] = seq;
 +   }
 +
-+   uint8_t atom[72];
-+   memset(atom, 0, sizeof(atom));
++   const struct kbase_atom_spec *sp = &kbase_atom_specs[g_atom_layout];
++   uint8_t atom[80];
 +   uint64_t jc = sub->jc;
 +   uint64_t udata0 = 0x50414E564B000000ULL | (uint64_t)anum;
 +   uint32_t core_req = (sub->requirements & PANFROST_JD_REQ_FS) ? 0x00000041U : 0x0000004eU;
-+
-+   memcpy(atom + 0x08, &jc, 8);
-+   memcpy(atom + 0x10, &udata0, 8);
-+   atom[0x30] = anum;
-+   atom[0x31] = 0;
-+   memcpy(atom + 0x34, &core_req, 4);
++   kbase_pack_atom(atom, sp, jc, udata0, anum, core_req);
 +
 +   struct kbase_ioctl_job_submit js = {
 +      .addr = (uint64_t)(uintptr_t)atom,
 +      .nr_atoms = 1,
-+      .stride = sizeof(atom),
++      .stride = sp->stride,
 +   };
 +
 +   int ret = ioctl(kdev->base.fd, (int)KBASE_IOCTL_JOB_SUBMIT, &js);
