@@ -1,6 +1,6 @@
 #version 450
 /*
- * Copyright (c) 2026 Ammar Ashraf (playboiammav)
+ * Copyright (c) 2026-2027 Ammar Ashraf
  * SPDX-License-Identifier: MIT
  *
  * Out-of-bounds robustBufferAccess2 & robustImageAccess2 silicon verification shader.

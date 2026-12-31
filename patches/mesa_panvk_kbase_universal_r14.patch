@@ -1277,7 +1277,7 @@ index 0e7a6ce..856b52a 100644
  struct panvk_pool_properties {
     /* BO flags to use in the pool */
 diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
-index 9c14f7f..3ab5296 100644
+index 9c14f7f..1fa8bf9 100644
 --- a/src/panfrost/vulkan/panvk_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_physical_device.c
 @@ -31,6 +31,9 @@
@@ -1341,7 +1341,7 @@ index 9c14f7f..3ab5296 100644
     _mesa_blake3_update(&blake3_ctx, &device->kmod.dev->props.gpu_id,
                       sizeof(device->kmod.dev->props.gpu_id));
  
-+   static const char parsnip_ver[] = "Parsnip-v11.0-r13";
++   static const char parsnip_ver[] = "Parsnip-v12.0-r14";
 +   _mesa_blake3_update(&blake3_ctx, parsnip_ver, sizeof(parsnip_ver));
 +
     unsigned char blake3[BLAKE3_KEY_LEN];
@@ -1524,7 +1524,7 @@ index b428348..b5aa934 100644
     if (!device->kmod.dev) {
        result = panvk_errorf(instance, VK_ERROR_OUT_OF_HOST_MEMORY,
 diff --git a/src/panfrost/vulkan/panvk_vX_physical_device.c b/src/panfrost/vulkan/panvk_vX_physical_device.c
-index c342e59..27fa2f9 100644
+index c342e59..2b00c23 100644
 --- a/src/panfrost/vulkan/panvk_vX_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_vX_physical_device.c
 @@ -50,7 +50,10 @@ panvk_per_arch(get_physical_device_extensions)(
@@ -1665,7 +1665,7 @@ index c342e59..27fa2f9 100644
     snprintf(properties->driverName, VK_MAX_DRIVER_NAME_SIZE, "panvk");
     snprintf(properties->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
 -            "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
-+            "Mesa " PACKAGE_VERSION " (Parsnip v11.0-r13)");
++            "Mesa " PACKAGE_VERSION " (Parsnip v12.0-r14)");
  
     if (instance->drirc.misc.enable_gs_xfb) {
        properties->maxGeometryShaderInvocations = 32;
@@ -1858,13 +1858,13 @@ index 7148e09..8689be3 100644
  		# That may cause symbol collision, so explicitly demote everything.
 diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
 new file mode 100644
-index 0000000..547388e
+index 0000000..e72fc0c
 --- /dev/null
 +++ b/src/panfrost/lib/kmod/kbase_kmod.c
-@@ -0,0 +1,1780 @@
+@@ -0,0 +1,1794 @@
 +/*
 + * SPDX-License-Identifier: MIT
-+ * Copyright (c) 2026 Ammar Ashraf (playboiammav)
++ * Copyright (c) 2026-2027 Ammar Ashraf
 + */
 +/*
 + * Mali kbase (v11.0 JM /dev/mali0) backend for Mesa pan_kmod.
@@ -2578,6 +2578,17 @@ index 0000000..547388e
 +
 +const struct pan_kmod_ops kbase_kmod_ops;
 +
++static uint64_t
++kbase_host_page_size(void)
++{
++   static uint64_t cached = 0;
++   if (!cached) {
++      long ps = sysconf(_SC_PAGESIZE);
++      cached = (ps >= 4096) ? (uint64_t)ps : 4096ULL;
++   }
++   return cached;
++}
++
 +static struct pan_kmod_dev *
 +kbase_kmod_dev_create(int fd, uint32_t flags,
 +                      const struct pan_kmod_allocator *allocator)
@@ -2603,7 +2614,8 @@ index 0000000..547388e
 +   if (ioctl(fd, (int)KBASE_IOCTL_SET_FLAGS, &sf) < 0 && errno != EINVAL)
 +      return NULL;
 +
-+   void *track = mmap(NULL, 4096, PROT_NONE, MAP_SHARED, fd, (off_t)KBASE_TRACKING_OFFSET);
++   uint64_t hpg = kbase_host_page_size();
++   void *track = mmap(NULL, (size_t)hpg, PROT_NONE, MAP_SHARED, fd, (off_t)KBASE_TRACKING_OFFSET);
 +
 +   /* Adaptive EXEC_VA zone sizing with graceful fallback for strict vendor kernels (Exynos / Android 16) */
 +   static const uint64_t exec_va_candidates[] = { 16384, 4096, 2048, 1024 };
@@ -2615,7 +2627,7 @@ index 0000000..547388e
 +
 +   struct kbase_kmod_dev *kdev = pan_kmod_alloc(allocator, sizeof(*kdev));
 +   if (!kdev) {
-+      if (track != MAP_FAILED) munmap(track, 4096);
++      if (track != MAP_FAILED) munmap(track, (size_t)hpg);
 +      return NULL;
 +   }
 +
@@ -2637,7 +2649,7 @@ index 0000000..547388e
 +
 +   struct util_sync_provider *sp = kbase_sync_provider_create(kdev);
 +   if (!sp) {
-+      if (track != MAP_FAILED) munmap(track, 4096);
++      if (track != MAP_FAILED) munmap(track, (size_t)hpg);
 +      pan_kmod_free(allocator, kdev);
 +      return NULL;
 +   }
@@ -2645,14 +2657,14 @@ index 0000000..547388e
 +   if (pan_kmod_dev_init(&kdev->base, fd, flags, &drv_info, allocator,
 +                         &kbase_kmod_ops, sp)) {
 +      sp->finalize(sp);
-+      if (track != MAP_FAILED) munmap(track, 4096);
++      if (track != MAP_FAILED) munmap(track, (size_t)hpg);
 +      pan_kmod_free(allocator, kdev);
 +      return NULL;
 +   }
 +
 +   if (kbase_query_gpuprops(kdev) < 0) {
 +      pan_kmod_dev_cleanup(&kdev->base);
-+      if (track != MAP_FAILED) munmap(track, 4096);
++      if (track != MAP_FAILED) munmap(track, (size_t)hpg);
 +      pan_kmod_free(allocator, kdev);
 +      return NULL;
 +   }
@@ -2696,7 +2708,7 @@ index 0000000..547388e
 +   if (kdev->wakeup_efd >= 0)
 +      close(kdev->wakeup_efd);
 +   if (kdev->tracking_map && kdev->tracking_map != MAP_FAILED)
-+      munmap(kdev->tracking_map, 4096);
++      munmap(kdev->tracking_map, (size_t)kbase_host_page_size());
 +   pthread_cond_destroy(&kdev->atom_cond);
 +   pthread_mutex_destroy(&kdev->submit_lock);
 +   pan_kmod_dev_cleanup(dev);
@@ -2790,7 +2802,8 @@ index 0000000..547388e
 +   if (!kbo)
 +      return NULL;
 +
-+   uint64_t aligned_size = ALIGN_POT(MAX2(size, 4096ULL), 4096ULL);
++   uint64_t hpg = kbase_host_page_size();
++   uint64_t aligned_size = ALIGN_POT(MAX2(size, hpg), hpg);
 +   uint64_t pages = aligned_size >> 12;
 +   bool is_exec = (flags & PAN_KMOD_BO_FLAG_EXECUTABLE) != 0;
 +
@@ -2917,7 +2930,7 @@ index 0000000..547388e
 +   if (size == 0) {
 +      off_t end = lseek(fd, 0, SEEK_END);
 +      if (end > 0)
-+         size = ALIGN_POT((uint64_t)end, 4096ULL);
++         size = ALIGN_POT((uint64_t)end, kbase_host_page_size());
 +   }
 +
 +   kbo->dmabuf_fd = dup(fd);
@@ -2959,7 +2972,8 @@ index 0000000..547388e
 +      "/dev/dma_heap/system-uncached",
 +      "/dev/dma_heap/system",
 +   };
-+   uint64_t aligned = ALIGN_POT(MAX2(size, 4096ULL), 4096ULL);
++   uint64_t hpg = kbase_host_page_size();
++   uint64_t aligned = ALIGN_POT(MAX2(size, hpg), hpg);
 +   int dma_fd = -1;
 +   for (int i = 0; i < 2; ++i) {
 +      int hfd = open(heaps[i], O_RDONLY | O_CLOEXEC);

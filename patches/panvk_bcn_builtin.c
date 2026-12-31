@@ -586,6 +586,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateImage(
         mod.usage |= VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         if (info.needs_mutable)
             mod.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
+        if (ci->imageType == VK_IMAGE_TYPE_3D)
+            mod.flags |= VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
         VkResult res = dev.create_image(device, &mod, alloc, img);
         if (res == VK_SUCCESS && img && *img) track_image(device, *img, ci->format, &info);
         return res;
@@ -729,7 +731,11 @@ static void dispatch_region(VkCommandBuffer cmd, DeviceData* dev, const TrackedB
             .mode_flags = img->fmt_info.mode_flags,
         };
         dev->cmd_push_constants(cmd, dev->bcn_pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
-        dev->cmd_dispatch(cmd, (w + 3U) / 4U, (h + 3U) / 4U, 1);
+        uint32_t bx = (w + 3U) / 4U, by = (h + 3U) / 4U;
+        if (img->fmt_info.family == BCN_FAMILY_BC1 || img->fmt_info.family == BCN_FAMILY_BC1_LOWMEM)
+            dev->cmd_dispatch(cmd, (bx + 7U) / 8U, (by + 7U) / 8U, 1);
+        else
+            dev->cmd_dispatch(cmd, bx, by, 1);
 
         bar.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
         bar.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
@@ -1566,6 +1572,7 @@ static void parsnip_load_env_file(void) {
         else if (strcasecmp(k, "msaa2x_fallback") == 0) target = "PARSNIP_MSAA2X_FALLBACK";
         else if (strcasecmp(k, "force_linear") == 0) target = "PARSNIP_FORCE_LINEAR";
         else if (strcasecmp(k, "force_sync") == 0) target = "PARSNIP_FORCE_SYNC";
+        else if (strcasecmp(k, "bc_staging_cache") == 0) target = "PARSNIP_BC_STAGING_CACHE";
 
         setenv(target, v, 0);
     }
@@ -1594,7 +1601,7 @@ static void parsnip_log_session(VkPhysicalDevice phys, const InstanceData *inst)
     time_t now = time(NULL);
     const char *layout = pan_kmod_kbase_atom_layout_name ? pan_kmod_kbase_atom_layout_name() : "mtk72";
     fprintf(f,
-            "=== Parsnip v11.0-r13 Session (ts=%ld) ===\n"
+            "=== Parsnip v12.0-r14 Session (ts=%ld) ===\n"
             "  GPU:         %s (vendor=0x%04x device=0x%04x API=%u.%u.%u)\n"
             "  AtomLayout:  %s\n"
             "  Env:         BCN=%s SPOOF=%s SYNC=%s NOAFBC=%s HEAP_PCT=%s\n",

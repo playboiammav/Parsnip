@@ -1,6 +1,6 @@
 #version 450
 /*
- * Copyright (c) 2026 Ammar Ashraf (playboiammav)
+ * Copyright (c) 2026-2027 Ammar Ashraf
  * SPDX-License-Identifier: MIT
  *
  * Parsnip Depth-Only Compute Blit (D32_SFLOAT & D16_UNORM, supports sub-1x scaling).

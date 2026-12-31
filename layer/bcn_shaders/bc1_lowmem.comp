@@ -1,9 +1,9 @@
 #version 450
 /*
- * Copyright (c) 2026 Ammar Ashraf (playboiammav)
+ * Copyright (c) 2026-2027 Ammar Ashraf
  * SPDX-License-Identifier: MIT
  *
- * Parsnip PANVK_BC_MODE=lowmem BC1 -> RGB565 (r16ui) compute decoder (50% VRAM).
+ * Parsnip PANVK_BC_MODE=lowmem Block-4x4 Turbo BC1 -> RGB565 (r16ui) decoder (50% VRAM).
  */
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
@@ -29,14 +29,11 @@ uint pack565(uvec3 rgb) {
 }
 
 void main() {
-    uint x = gl_GlobalInvocationID.x;
-    uint y = gl_GlobalInvocationID.y;
-    if (x >= pc.img_width || y >= pc.img_height) return;
-
-    uint bx = x >> 2;
-    uint by = y >> 2;
-    uint lx = x & 3u;
-    uint ly = y & 3u;
+    uint bx = gl_GlobalInvocationID.x;
+    uint by = gl_GlobalInvocationID.y;
+    uint base_x = bx * 4u;
+    uint base_y = by * 4u;
+    if (base_x >= pc.img_width || base_y >= pc.img_height) return;
 
     uint block_idx = by * pc.row_stride_blocks + bx;
     uint w0 = data[pc.src_word_offset + block_idx * 2u + 0u];
@@ -44,23 +41,29 @@ void main() {
 
     uint c0 = w0 & 0xffffu;
     uint c1 = (w0 >> 16) & 0xffffu;
-    uint idx = (w1 >> ((ly * 4u + lx) * 2u)) & 3u;
-
     uvec3 rgb0 = unpack565(c0);
     uvec3 rgb1 = unpack565(c1);
-    uint out565;
 
+    uint pal[4];
+    pal[0] = c0;
+    pal[1] = c1;
     if (c0 > c1) {
-        if (idx == 0u) out565 = c0;
-        else if (idx == 1u) out565 = c1;
-        else if (idx == 2u) out565 = pack565((2u * rgb0 + rgb1 + 1u) / 3u);
-        else out565 = pack565((rgb0 + 2u * rgb1 + 1u) / 3u);
+        pal[2] = pack565((2u * rgb0 + rgb1 + 1u) / 3u);
+        pal[3] = pack565((rgb0 + 2u * rgb1 + 1u) / 3u);
     } else {
-        if (idx == 0u) out565 = c0;
-        else if (idx == 1u) out565 = c1;
-        else if (idx == 2u) out565 = pack565((rgb0 + rgb1) >> 1);
-        else out565 = 0u;
+        pal[2] = pack565((rgb0 + rgb1) >> 1);
+        pal[3] = 0u;
     }
 
-    imageStore(dstImg, ivec2(int(pc.dst_offset_x + x), int(pc.dst_offset_y + y)), uvec4(out565, 0u, 0u, 0u));
+    for (uint ly = 0u; ly < 4u; ++ly) {
+        uint py = base_y + ly;
+        if (py >= pc.img_height) break;
+        uint row_bits = (w1 >> (ly * 8u)) & 0xFFu;
+        for (uint lx = 0u; lx < 4u; ++lx) {
+            uint px = base_x + lx;
+            if (px >= pc.img_width) break;
+            uint idx = (row_bits >> (lx * 2u)) & 3u;
+            imageStore(dstImg, ivec2(int(pc.dst_offset_x + px), int(pc.dst_offset_y + py)), uvec4(pal[idx], 0u, 0u, 0u));
+        }
+    }
 }

@@ -150,3 +150,12 @@ Furthermore, `pan_kmod_kbase_ioctl` dispatches DRM syncobj ioctls by `_IOC_NR(op
 - **Depth-Only Transfer & Blit Fix (`panvk_image.c` / `bcn_depth_blit.comp` / `panvk_bcn_builtin.c`):** Disabled AFBC on transfer/blit depth-stencil images (fixing `v9` JM `D32_SFLOAT` returning `0.0000`) and added a compute depth-blit path (`D32_SFLOAT` & `D16_UNORM`, sub-`1×` Eden `BlitScaleHelper` verified at exact `0.3750`).
 - **Emulator Hardening (`panvk_device_memory.c` / `bc6h_decode.comp` / `panvk_bcn_builtin.c`):** Added `panvk_GetMemoryFdPropertiesKHR` non-zero `memoryTypeBits` fallback, `PARSNIP_FP16_CLAMP=1` (`[-65504.0, +65504.0]` finite clamp for Switch HDR bloom), and `PARSNIP_MSAA2X_FALLBACK=4x|1x|off` safe remap for `VK_SAMPLE_COUNT_2_BIT`.
 - **100-Issue Ecosystem Audit:** Documented in [docs/AUDIT_100_ISSUES.md](AUDIT_100_ISSUES.md).
+
+---
+
+## v12.0 (`r14`) 16 KiB Page-Size & Block-4×4 Turbo Additions
+
+- **16 KiB ELF Alignment & Dynamic Runtime Page Size (`kbase_kmod.c` / build scripts):** Linked `vulkan.panvk_kbase.so`, `libVkLayer_mali_compat.so`, and `parsnip-probe` with `-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384` (verified `Align 0x4000` on every `PT_LOAD` segment) and replaced hardcoded 4 KiB host `mmap`/alignment assumptions in `kbase_kmod.c` with cached `sysconf(_SC_PAGESIZE)` while preserving kbase's 4 KiB GPU MMU page units.
+- **Block-4×4 Turbo BC1 & `lowmem` Decoders (`bc1_decode.comp` / `bc1_lowmem.comp` / `panvk_bcn_builtin.c`):** Upgraded `BC1` and `BC1_lowmem` to decode an entire 4×4 block (16 pixels) per compute invocation with a precomputed 4-color palette (`1.40 ms` for `1024×1024` on Mali-G57 MC2), added `VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT` for 3D BCn images, and verified 4-layer 2D Array BC1 decoding.
+- **Mesa 26.2/27.0 Extension Audit:** Verified `VK_EXT_image_2d_view_of_3d`, `VK_EXT_scalar_block_layout`, `VK_EXT_depth_clip_control`, and `VK_EXT_border_color_swizzle` active on `v9` JM (`VK_EXT_conservative_rasterization` honestly gated to `v11+`).
+- **Legal & Copyright Overhaul:** Standardized `Copyright © 2026-2027 Ammar Ashraf` (`MIT License`) across all authored files and added [NOTICE.md](../NOTICE.md).

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Ammar Ashraf (playboiammav)
+ * Copyright (c) 2026-2027 Ammar Ashraf
  * SPDX-License-Identifier: MIT
  *
  * parsnip-probe — Zero-Dependency Android/Termux Diagnostic CLI for Parsnip.

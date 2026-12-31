@@ -1,6 +1,6 @@
 /*
  * SPDX-License-Identifier: MIT
- * Copyright (c) 2026 Ammar Ashraf (playboiammav)
+ * Copyright (c) 2026-2027 Ammar Ashraf
  */
 #define _GNU_SOURCE
 #include <errno.h>
