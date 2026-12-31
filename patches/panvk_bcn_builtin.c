@@ -26,6 +26,7 @@
 #include "bcn_shaders/bc6h_decode_spv.h"
 #include "bcn_shaders/bc7_decode_spv.h"
 #include "bcn_shaders/bc1_lowmem_spv.h"
+#include "bcn_shaders/bc3_lowmem_spv.h"
 #include "bcn_shaders/bcn_blit_spv.h"
 #include "bcn_shaders/bcn_depth_blit_spv.h"
 
@@ -45,7 +46,8 @@ typedef enum {
     BCN_FAMILY_BC6H = 5,
     BCN_FAMILY_BC7 = 6,
     BCN_FAMILY_BC1_LOWMEM = 7,
-    BCN_FAMILY_COUNT = 8
+    BCN_FAMILY_BC3_LOWMEM = 8,
+    BCN_FAMILY_COUNT = 9
 } BCnFamily;
 
 typedef struct {
@@ -94,6 +96,10 @@ static bool get_bcn_format_info(VkFormat fmt, BCnFormatInfo* out) {
         out->family = BCN_FAMILY_BC2; out->backing_format = VK_FORMAT_R8G8B8A8_SRGB;
         out->storage_format = VK_FORMAT_R8G8B8A8_UNORM; out->block_bytes = 16; out->needs_mutable = true; return true;
     case VK_FORMAT_BC3_UNORM_BLOCK:
+        if (lowmem) {
+            out->family = BCN_FAMILY_BC3_LOWMEM; out->backing_format = VK_FORMAT_R4G4B4A4_UNORM_PACK16;
+            out->storage_format = VK_FORMAT_R16_UINT; out->block_bytes = 16; out->needs_mutable = true; return true;
+        }
         out->family = BCN_FAMILY_BC3; out->backing_format = VK_FORMAT_R8G8B8A8_UNORM;
         out->storage_format = VK_FORMAT_R8G8B8A8_UNORM; out->block_bytes = 16; return true;
     case VK_FORMAT_BC3_SRGB_BLOCK:
@@ -144,6 +150,7 @@ static void get_family_spv(BCnFamily fam, const uint32_t** code, size_t* size) {
     case BCN_FAMILY_BC6H: *code = g_bc6h_decode_spv; *size = sizeof(g_bc6h_decode_spv); break;
     case BCN_FAMILY_BC7:  *code = g_bc7_decode_spv;  *size = sizeof(g_bc7_decode_spv);  break;
     case BCN_FAMILY_BC1_LOWMEM: *code = g_bc1_lowmem_spv; *size = sizeof(g_bc1_lowmem_spv); break;
+    case BCN_FAMILY_BC3_LOWMEM: *code = g_bc3_lowmem_spv; *size = sizeof(g_bc3_lowmem_spv); break;
     default: *code = NULL; *size = 0; break;
     }
 }
@@ -732,7 +739,7 @@ static void dispatch_region(VkCommandBuffer cmd, DeviceData* dev, const TrackedB
         };
         dev->cmd_push_constants(cmd, dev->bcn_pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
         uint32_t bx = (w + 3U) / 4U, by = (h + 3U) / 4U;
-        if (img->fmt_info.family == BCN_FAMILY_BC1 || img->fmt_info.family == BCN_FAMILY_BC1_LOWMEM)
+        if (img->fmt_info.family != BCN_FAMILY_BC6H && img->fmt_info.family != BCN_FAMILY_BC7)
             dev->cmd_dispatch(cmd, (bx + 7U) / 8U, (by + 7U) / 8U, 1);
         else
             dev->cmd_dispatch(cmd, bx, by, 1);
@@ -1532,19 +1539,48 @@ static void parsnip_trim(char *s) {
 static void parsnip_load_env_file(void) {
     if (g_env_loaded) return;
     g_env_loaded = true;
-    const char *paths[2] = {
+
+    char cmdline[256] = {0};
+    FILE *cf = fopen("/proc/self/cmdline", "r");
+    if (cf) {
+        size_t n = fread(cmdline, 1, sizeof(cmdline) - 1, cf);
+        cmdline[n] = '\0';
+        fclose(cf);
+    }
+
+    char tmp_path[256] = {0};
+    const char *tmpdir = getenv("TMPDIR");
+    if (tmpdir && tmpdir[0])
+        snprintf(tmp_path, sizeof(tmp_path), "%s/parsnip_env.txt", tmpdir);
+
+    const char *paths[4] = {
         "/sdcard/Download/parsnip_env.txt",
+        tmp_path[0] ? tmp_path : NULL,
+        "./parsnip_env.txt",
         "/data/local/tmp/parsnip_env.txt",
     };
     const char *custom = getenv("PARSNIP_ENV_FILE");
     FILE *f = (custom && custom[0]) ? fopen(custom, "r") : NULL;
-    for (int i = 0; !f && i < 2; ++i) f = fopen(paths[i], "r");
+    for (int i = 0; !f && i < 4; ++i)
+        if (paths[i]) f = fopen(paths[i], "r");
     if (!f) return;
 
+    bool in_matching_section = true;
+    bool is_section_override = false;
     char line[512];
     while (fgets(line, sizeof(line), f)) {
         parsnip_trim(line);
         if (!line[0] || line[0] == '#') continue;
+        size_t llen = strlen(line);
+        if (line[0] == '[' && line[llen - 1] == ']') {
+            line[llen - 1] = '\0';
+            char *sec = line + 1;
+            parsnip_trim(sec);
+            in_matching_section = (sec[0] == '*' || (cmdline[0] && strstr(cmdline, sec) != NULL));
+            is_section_override = in_matching_section;
+            continue;
+        }
+        if (!in_matching_section) continue;
         char *eq = strchr(line, '=');
         if (!eq) continue;
         *eq = '\0';
@@ -1573,8 +1609,9 @@ static void parsnip_load_env_file(void) {
         else if (strcasecmp(k, "force_linear") == 0) target = "PARSNIP_FORCE_LINEAR";
         else if (strcasecmp(k, "force_sync") == 0) target = "PARSNIP_FORCE_SYNC";
         else if (strcasecmp(k, "bc_staging_cache") == 0) target = "PARSNIP_BC_STAGING_CACHE";
+        else if (strcasecmp(k, "watchdog_ms") == 0) target = "PARSNIP_WATCHDOG_MS";
 
-        setenv(target, v, 0);
+        setenv(target, v, is_section_override ? 1 : 0);
     }
     fclose(f);
 }
@@ -1593,15 +1630,23 @@ static void parsnip_log_session(VkPhysicalDevice phys, const InstanceData *inst)
     apply_parsnip_spoof(&props);
 
     const char *custom_log = getenv("PARSNIP_LOG_FILE");
-    FILE *f = (custom_log && custom_log[0]) ? fopen(custom_log, "a") : NULL;
-    if (!f) f = fopen("/sdcard/Download/parsnip_log.txt", "a");
-    if (!f) f = fopen("/data/local/tmp/parsnip_log.txt", "a");
+    const char *log_path = (custom_log && custom_log[0]) ? custom_log : "/sdcard/Download/parsnip_log.txt";
+    FILE *f = fopen(log_path, "a");
+    if (!f && (!custom_log || !custom_log[0])) {
+        log_path = "/data/local/tmp/parsnip_log.txt";
+        f = fopen(log_path, "a");
+    }
     if (!f) return;
+    if (ftell(f) >= 4L * 1024L * 1024L) {
+        fclose(f);
+        f = fopen(log_path, "w");
+        if (!f) return;
+    }
 
     time_t now = time(NULL);
     const char *layout = pan_kmod_kbase_atom_layout_name ? pan_kmod_kbase_atom_layout_name() : "mtk72";
     fprintf(f,
-            "=== Parsnip v12.0-r14 Session (ts=%ld) ===\n"
+            "=== Parsnip v13.0-r15 Session (ts=%ld) | Copyright (c) 2026-2027 Ammar Ashraf ===\n"
             "  GPU:         %s (vendor=0x%04x device=0x%04x API=%u.%u.%u)\n"
             "  AtomLayout:  %s\n"
             "  Env:         BCN=%s SPOOF=%s SYNC=%s NOAFBC=%s HEAP_PCT=%s\n",

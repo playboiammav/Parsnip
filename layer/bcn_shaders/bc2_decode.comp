@@ -1,12 +1,10 @@
 #version 450
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026-2027 Ammar Ashraf
-layout(local_size_x = 4, local_size_y = 4, local_size_z = 1) in;
+// Block-4x4 Turbo BC2 Decoder (16 pixels per invocation).
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-layout(std430, set = 0, binding = 0) readonly buffer SrcBuf {
-    uint data[];
-} src;
-
+layout(std430, set = 0, binding = 0) readonly buffer SrcBuf { uint data[]; } src;
 layout(set = 0, binding = 1, rgba8) writeonly uniform image2D dstImg;
 
 layout(push_constant) uniform PC {
@@ -29,13 +27,10 @@ vec3 unpack565(uint c) {
 }
 
 void main() {
-    uint bx = gl_WorkGroupID.x;
-    uint by = gl_WorkGroupID.y;
-    uint lx = gl_LocalInvocationID.x;
-    uint ly = gl_LocalInvocationID.y;
-    uint px = bx * 4u + lx;
-    uint py = by * 4u + ly;
-    if (px >= pc.img_width || py >= pc.img_height) return;
+    uint bx = gl_GlobalInvocationID.x;
+    uint by = gl_GlobalInvocationID.y;
+    uint base_x = bx * 4u, base_y = by * 4u;
+    if (base_x >= pc.img_width || base_y >= pc.img_height) return;
 
     uint base = pc.src_word_offset + (by * pc.row_stride_blocks + bx) * 4u;
     uint a0 = src.data[base];
@@ -43,22 +38,24 @@ void main() {
     uint w0 = src.data[base + 2u];
     uint w1 = src.data[base + 3u];
 
-    uint tid = ly * 4u + lx;
-    uint a_nibble = (tid < 8u) ? ((a0 >> (tid * 4u)) & 0xFu)
-                               : ((a1 >> ((tid - 8u) * 4u)) & 0xFu);
-    float alpha = float((a_nibble << 4) | a_nibble) / 255.0;
+    vec3 rgb0 = unpack565(w0 & 0xFFFFu);
+    vec3 rgb1 = unpack565((w0 >> 16) & 0xFFFFu);
+    vec3 pal[4];
+    pal[0] = rgb0; pal[1] = rgb1;
+    pal[2] = (2.0 * rgb0 + rgb1) / 3.0;
+    pal[3] = (rgb0 + 2.0 * rgb1) / 3.0;
 
-    uint c0 = w0 & 0xFFFFu;
-    uint c1 = (w0 >> 16) & 0xFFFFu;
-    vec3 rgb0 = unpack565(c0);
-    vec3 rgb1 = unpack565(c1);
-
-    uint idx = (w1 >> (tid * 2u)) & 3u;
-    vec3 rgb;
-    if (idx == 0u) rgb = rgb0;
-    else if (idx == 1u) rgb = rgb1;
-    else if (idx == 2u) rgb = (2.0 * rgb0 + rgb1) / 3.0;
-    else rgb = (rgb0 + 2.0 * rgb1) / 3.0;
-
-    imageStore(dstImg, ivec2(pc.dst_offset_x + px, pc.dst_offset_y + py), vec4(rgb, alpha));
+    for (uint ly = 0u; ly < 4u; ++ly) {
+        uint py = base_y + ly;
+        if (py >= pc.img_height) break;
+        for (uint lx = 0u; lx < 4u; ++lx) {
+            uint px = base_x + lx;
+            if (px >= pc.img_width) break;
+            uint tid = ly * 4u + lx;
+            uint an = (tid < 8u) ? ((a0 >> (tid * 4u)) & 0xFu) : ((a1 >> ((tid - 8u) * 4u)) & 0xFu);
+            float alpha = float((an << 4) | an) / 255.0;
+            uint idx = (w1 >> (tid * 2u)) & 3u;
+            imageStore(dstImg, ivec2(pc.dst_offset_x + px, pc.dst_offset_y + py), vec4(pal[idx], alpha));
+        }
+    }
 }

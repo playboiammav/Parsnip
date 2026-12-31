@@ -3,11 +3,14 @@
  * SPDX-License-Identifier: MIT
  *
  * parsnip-probe — Zero-Dependency Android/Termux Diagnostic CLI for Parsnip.
- * Loads vulkan.panvk_kbase.so via Khronos ICD (fallback HMI), runs a fast
- * hardware self-test, and prints a copy-pasteable Markdown report.
+ * Supports:
+ *   parsnip-probe [driver.so]            Markdown report (default)
+ *   parsnip-probe --json [driver.so]     Machine-readable JSON report
+ *   parsnip-probe --verify [driver.so]   Verify immutable ELF .note.parsnip provenance
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <elf.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,6 +18,17 @@
 #include <sys/sysinfo.h>
 #include <sys/utsname.h>
 #include <vulkan/vulkan.h>
+
+static const struct {
+    uint32_t n_namesz;
+    uint32_t n_descsz;
+    uint32_t n_type;
+    char name[8];
+    char desc[160];
+} g_parsnip_probe_provenance __attribute__((section(".note.parsnip"), used, aligned(4))) = {
+    8, 160, 0x50415253U, "PARSNIP",
+    "Parsnip Hardware Probe CLI | v13.0-r15 | Copyright (c) 2026-2027 Ammar Ashraf | License: MIT | Official: https://github.com/playboiammav/Parsnip"
+};
 
 typedef VkResult (VKAPI_CALL *PFN_vk_icdNegotiateLoaderICDInterfaceVersion)(uint32_t *);
 typedef PFN_vkVoidFunction (VKAPI_CALL *PFN_vk_icdGetInstanceProcAddr)(VkInstance, const char *);
@@ -25,12 +39,60 @@ static int has_ext(const VkExtensionProperties *exts, uint32_t n, const char *na
     return 0;
 }
 
+static int read_parsnip_note(const char *path, char *out, size_t out_sz) {
+    out[0] = '\0';
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    Elf64_Ehdr eh;
+    if (fread(&eh, 1, sizeof(eh), f) != sizeof(eh) || eh.e_shoff == 0) { fclose(f); return 0; }
+    Elf64_Shdr shstr;
+    fseek(f, (long)(eh.e_shoff + (uint64_t)eh.e_shstrndx * eh.e_shentsize), SEEK_SET);
+    if (fread(&shstr, 1, sizeof(shstr), f) != sizeof(shstr)) { fclose(f); return 0; }
+    char *strtab = malloc((size_t)shstr.sh_size + 1);
+    if (!strtab) { fclose(f); return 0; }
+    fseek(f, (long)shstr.sh_offset, SEEK_SET);
+    fread(strtab, 1, (size_t)shstr.sh_size, f);
+    strtab[shstr.sh_size] = '\0';
+
+    int found = 0;
+    for (int i = 0; i < eh.e_shnum; ++i) {
+        Elf64_Shdr sh;
+        fseek(f, (long)(eh.e_shoff + (uint64_t)i * eh.e_shentsize), SEEK_SET);
+        if (fread(&sh, 1, sizeof(sh), f) != sizeof(sh)) break;
+        if (sh.sh_name < shstr.sh_size && strcmp(strtab + sh.sh_name, ".note.parsnip") == 0) {
+            uint8_t raw[512];
+            size_t n = (size_t)sh.sh_size < sizeof(raw) ? (size_t)sh.sh_size : sizeof(raw);
+            fseek(f, (long)sh.sh_offset, SEEK_SET);
+            fread(raw, 1, n, f);
+            /* Skip 12-byte Elf64_Nhdr + 8-byte aligned name ("PARSNIP\0") if present */
+            size_t off = (n > 20 && memcmp(raw + 12, "PARSNIP", 7) == 0) ? 20 : 0;
+            size_t dlen = (n > off) ? (n - off) : 0;
+            if (dlen >= out_sz) dlen = out_sz - 1;
+            memcpy(out, raw + off, dlen);
+            out[dlen] = '\0';
+            found = 1;
+            break;
+        }
+    }
+    free(strtab);
+    fclose(f);
+    return found;
+}
+
 int main(int argc, char **argv) {
+    int mode_json = 0, mode_verify = 0;
+    const char *explicit_path = NULL;
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--json") == 0) mode_json = 1;
+        else if (strcmp(argv[i], "--verify") == 0) mode_verify = 1;
+        else explicit_path = argv[i];
+    }
+
     const char *candidates[] = {
-        (argc > 1) ? argv[1] : NULL,
+        explicit_path,
         "./vulkan.panvk_kbase.so",
         "/data/data/com.termux/files/usr/lib/vulkan.panvk_kbase.so",
-        "/data/user/0/com.agy/files/mali_panvk/vulkan.panvk_kbase_r12.stripped.so",
+        "/data/user/0/com.agy/files/mali_panvk/vulkan.panvk_kbase_r15.stripped.so",
     };
     void *lib = NULL;
     const char *loaded_path = NULL;
@@ -44,6 +106,22 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    char note[512];
+    int has_note = read_parsnip_note(loaded_path, note, sizeof(note));
+    int note_valid = has_note && strstr(note, "Parsnip") && strstr(note, "Copyright (c) 2026-2027 Ammar Ashraf");
+
+    if (mode_verify) {
+        if (note_valid) {
+            printf("PROVENANCE VERIFIED: %s\n", note);
+            dlclose(lib);
+            return 0;
+        } else {
+            fprintf(stderr, "PROVENANCE FAILED: missing or invalid .note.parsnip in %s\n", loaded_path);
+            dlclose(lib);
+            return 2;
+        }
+    }
+
     PFN_vk_icdNegotiateLoaderICDInterfaceVersion pNeg =
         (PFN_vk_icdNegotiateLoaderICDInterfaceVersion)dlsym(lib, "vk_icdNegotiateLoaderICDInterfaceVersion");
     PFN_vk_icdGetInstanceProcAddr pGipa =
@@ -51,8 +129,7 @@ int main(int argc, char **argv) {
     void *pHmi = dlsym(lib, "HMI");
 
     uint32_t icd_ver = 7;
-    int icd_ok = (pNeg && pGipa && pNeg(&icd_ver) == VK_SUCCESS);
-    if (!icd_ok) {
+    if (!pNeg || !pGipa || pNeg(&icd_ver) != VK_SUCCESS) {
         fprintf(stderr, "parsnip-probe: Khronos ICD negotiation failed\n");
         return 1;
     }
@@ -73,8 +150,7 @@ int main(int argc, char **argv) {
     PFN_vkEnumerateDeviceExtensionProperties pExts = (PFN_vkEnumerateDeviceExtensionProperties)pGipa(inst, "vkEnumerateDeviceExtensionProperties");
     PFN_vkDestroyInstance pDestroyInst = (PFN_vkDestroyInstance)pGipa(inst, "vkDestroyInstance");
 
-    uint32_t nphys = 1;
-    VkPhysicalDevice phys = VK_NULL_HANDLE;
+    uint32_t nphys = 1; VkPhysicalDevice phys = VK_NULL_HANDLE;
     if (!pEnum || pEnum(inst, &nphys, &phys) != VK_SUCCESS || nphys < 1) {
         fprintf(stderr, "parsnip-probe: no Mali physical device found\n");
         return 1;
@@ -92,8 +168,7 @@ int main(int argc, char **argv) {
     VkPhysicalDeviceMemoryProperties2 m2 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, .pNext = &bud };
     pMem2(phys, &m2);
 
-    uint32_t ecnt = 0;
-    pExts(phys, NULL, &ecnt, NULL);
+    uint32_t ecnt = 0; pExts(phys, NULL, &ecnt, NULL);
     VkExtensionProperties *exts = calloc(ecnt, sizeof(*exts));
     pExts(phys, NULL, &ecnt, exts);
 
@@ -103,36 +178,69 @@ int main(int argc, char **argv) {
     double heap_gb = (double)m2.memoryProperties.memoryHeaps[0].size / (1024.0 * 1024.0 * 1024.0);
     double budg_gb = (double)bud.heapBudget[0] / (1024.0 * 1024.0 * 1024.0);
 
-    printf("### Parsnip Hardware Probe Report\n\n");
-    printf("| Field | Value |\n|---|---|\n");
-    printf("| **Driver** | `%s` (`%s`) |\n", drv.driverInfo, loaded_path);
-    printf("| **Dual-Mode** | `HMI=%s` / `Khronos ICD v%u` |\n", pHmi ? "YES" : "NO", icd_ver);
-    printf("| **GPU** | `%s` (`vendor=0x%04x device=0x%04x`) |\n", p2.properties.deviceName, p2.properties.vendorID, p2.properties.deviceID);
-    printf("| **Vulkan API** | `%u.%u.%u` (`%u` extensions) |\n",
-           VK_API_VERSION_MAJOR(p2.properties.apiVersion),
-           VK_API_VERSION_MINOR(p2.properties.apiVersion),
-           VK_API_VERSION_PATCH(p2.properties.apiVersion), ecnt);
-    printf("| **Kernel / RAM** | `%s %s` / `%.2f GiB` |\n", un.release, un.machine, ram_gb);
-    printf("| **Vulkan Heap / Live Budget** | `%.2f GiB` / `%.2f GiB` |\n", heap_gb, budg_gb);
-    printf("| **BC1–BC7 / MultiDraw** | `textureCompressionBC=%s` / `multiDrawIndirect=%s` |\n",
-           f2.features.textureCompressionBC ? "YES" : "NO",
-           f2.features.multiDrawIndirect ? "YES" : "NO");
-    printf("| **Robustness2 (D3D12)** | `nullDesc=%s` `robustBuf2=%s` `robustImg2=%s` |\n",
-           rob2.nullDescriptor ? "YES" : "NO",
-           rob2.robustBufferAccess2 ? "YES" : "NO",
-           rob2.robustImageAccess2 ? "YES" : "NO");
-    printf("| **DXVK / Zink / AI** | `logicOp=%s` `dualSrc=%s` `dotProd=%s` `ycbcr=%s` `memBudget=%s` |\n",
-           f2.features.logicOp ? "YES" : "NO",
-           f2.features.dualSrcBlend ? "YES" : "NO",
-           has_ext(exts, ecnt, "VK_KHR_shader_integer_dot_product") ? "YES" : "NO",
-           has_ext(exts, ecnt, "VK_KHR_sampler_ycbcr_conversion") ? "YES" : "NO",
-           has_ext(exts, ecnt, "VK_EXT_memory_budget") ? "YES" : "NO");
-    printf("| **ARMSX2 / ASTC / EDS3** | `ROAA=%s` `astcDecode=%s` `EDS3=%s` `dynUnused=%s` |\n",
-           has_ext(exts, ecnt, "VK_EXT_rasterization_order_attachment_access") ? "YES" : "NO",
-           has_ext(exts, ecnt, "VK_EXT_astc_decode_mode") ? "YES" : "NO",
-           has_ext(exts, ecnt, "VK_EXT_extended_dynamic_state3") ? "YES" : "NO",
-           has_ext(exts, ecnt, "VK_EXT_dynamic_rendering_unused_attachments") ? "YES" : "NO");
-    printf("\nStatus: **PASS**\n");
+    if (mode_json) {
+        printf("{\n"
+               "  \"driverInfo\": \"%s\",\n"
+               "  \"provenanceVerified\": %s,\n"
+               "  \"hmi\": %s,\n"
+               "  \"icdVersion\": %u,\n"
+               "  \"deviceName\": \"%s\",\n"
+               "  \"vendorID\": \"0x%04x\",\n"
+               "  \"deviceID\": \"0x%08x\",\n"
+               "  \"apiVersion\": \"%u.%u.%u\",\n"
+               "  \"extensionCount\": %u,\n"
+               "  \"ramGiB\": %.2f,\n"
+               "  \"heapGiB\": %.2f,\n"
+               "  \"liveBudgetGiB\": %.2f,\n"
+               "  \"textureCompressionBC\": %s,\n"
+               "  \"robustBufferAccess2\": %s,\n"
+               "  \"robustImageAccess2\": %s,\n"
+               "  \"roaa\": %s,\n"
+               "  \"status\": \"PASS\"\n"
+               "}\n",
+               drv.driverInfo, note_valid ? "true" : "false", pHmi ? "true" : "false", icd_ver,
+               p2.properties.deviceName, p2.properties.vendorID, p2.properties.deviceID,
+               VK_API_VERSION_MAJOR(p2.properties.apiVersion),
+               VK_API_VERSION_MINOR(p2.properties.apiVersion),
+               VK_API_VERSION_PATCH(p2.properties.apiVersion), ecnt,
+               ram_gb, heap_gb, budg_gb,
+               f2.features.textureCompressionBC ? "true" : "false",
+               rob2.robustBufferAccess2 ? "true" : "false",
+               rob2.robustImageAccess2 ? "true" : "false",
+               has_ext(exts, ecnt, "VK_EXT_rasterization_order_attachment_access") ? "true" : "false");
+    } else {
+        printf("### Parsnip Hardware Probe Report\n\n");
+        printf("| Field | Value |\n|---|---|\n");
+        printf("| **Driver** | `%s` (`%s`) |\n", drv.driverInfo, loaded_path);
+        printf("| **Provenance** | `%s` |\n", note_valid ? "VERIFIED (Copyright (c) 2026-2027 Ammar Ashraf)" : "UNVERIFIED");
+        printf("| **Dual-Mode** | `HMI=%s` / `Khronos ICD v%u` |\n", pHmi ? "YES" : "NO", icd_ver);
+        printf("| **GPU** | `%s` (`vendor=0x%04x device=0x%04x`) |\n", p2.properties.deviceName, p2.properties.vendorID, p2.properties.deviceID);
+        printf("| **Vulkan API** | `%u.%u.%u` (`%u` extensions) |\n",
+               VK_API_VERSION_MAJOR(p2.properties.apiVersion),
+               VK_API_VERSION_MINOR(p2.properties.apiVersion),
+               VK_API_VERSION_PATCH(p2.properties.apiVersion), ecnt);
+        printf("| **Kernel / RAM** | `%s %s` / `%.2f GiB` |\n", un.release, un.machine, ram_gb);
+        printf("| **Vulkan Heap / Live Budget** | `%.2f GiB` / `%.2f GiB` |\n", heap_gb, budg_gb);
+        printf("| **BC1–BC7 / MultiDraw** | `textureCompressionBC=%s` / `multiDrawIndirect=%s` |\n",
+               f2.features.textureCompressionBC ? "YES" : "NO",
+               f2.features.multiDrawIndirect ? "YES" : "NO");
+        printf("| **Robustness2 (D3D12)** | `nullDesc=%s` `robustBuf2=%s` `robustImg2=%s` |\n",
+               rob2.nullDescriptor ? "YES" : "NO",
+               rob2.robustBufferAccess2 ? "YES" : "NO",
+               rob2.robustImageAccess2 ? "YES" : "NO");
+        printf("| **DXVK / Zink / AI** | `logicOp=%s` `dualSrc=%s` `dotProd=%s` `ycbcr=%s` `memBudget=%s` |\n",
+               f2.features.logicOp ? "YES" : "NO",
+               f2.features.dualSrcBlend ? "YES" : "NO",
+               has_ext(exts, ecnt, "VK_KHR_shader_integer_dot_product") ? "YES" : "NO",
+               has_ext(exts, ecnt, "VK_KHR_sampler_ycbcr_conversion") ? "YES" : "NO",
+               has_ext(exts, ecnt, "VK_EXT_memory_budget") ? "YES" : "NO");
+        printf("| **ARMSX2 / ASTC / EDS3** | `ROAA=%s` `astcDecode=%s` `EDS3=%s` `dynUnused=%s` |\n",
+               has_ext(exts, ecnt, "VK_EXT_rasterization_order_attachment_access") ? "YES" : "NO",
+               has_ext(exts, ecnt, "VK_EXT_astc_decode_mode") ? "YES" : "NO",
+               has_ext(exts, ecnt, "VK_EXT_extended_dynamic_state3") ? "YES" : "NO",
+               has_ext(exts, ecnt, "VK_EXT_dynamic_rendering_unused_attachments") ? "YES" : "NO");
+        printf("\nStatus: **PASS**\n");
+    }
 
     free(exts);
     pDestroyInst(inst, NULL);

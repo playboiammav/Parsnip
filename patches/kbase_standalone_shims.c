@@ -13,6 +13,18 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
+/* Immutable ELF-spec-compliant .note.parsnip provenance preserved across llvm-strip */
+static const struct {
+   uint32_t n_namesz;
+   uint32_t n_descsz;
+   uint32_t n_type;
+   char name[8];
+   char desc[160];
+} g_parsnip_provenance __attribute__((section(".note.parsnip"), used, aligned(4))) = {
+   8, 160, 0x50415253U, "PARSNIP",
+   "Parsnip Universal Mali Vulkan Driver | v13.0-r15 | Copyright (c) 2026-2027 Ammar Ashraf | License: MIT | Official: https://github.com/playboiammav/Parsnip"
+};
+
 #include <drm/drm.h>
 #include <xf86drm.h>
 

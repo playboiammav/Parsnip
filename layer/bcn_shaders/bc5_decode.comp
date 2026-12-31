@@ -1,12 +1,10 @@
 #version 450
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026-2027 Ammar Ashraf
-layout(local_size_x = 4, local_size_y = 4, local_size_z = 1) in;
+// Block-4x4 Turbo BC5 Decoder (16 pixels per invocation, UNORM & SNORM).
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-layout(std430, set = 0, binding = 0) readonly buffer SrcBuf {
-    uint data[];
-} src;
-
+layout(std430, set = 0, binding = 0) readonly buffer SrcBuf { uint data[]; } src;
 layout(set = 0, binding = 1, rg8ui) writeonly uniform uimage2D dstImg;
 
 layout(push_constant) uniform PC {
@@ -16,10 +14,37 @@ layout(push_constant) uniform PC {
     uint row_stride_blocks;
     uint dst_offset_x;
     uint dst_offset_y;
-    uint mode_flags; /* bit 0: is_snorm */
+    uint mode_flags;
 } pc;
 
-uint extract_bc4_code(uint w0, uint w1, uint tid) {
+void build_pal(uint w0, bool is_snorm, out uint pal[8]) {
+    if (!is_snorm) {
+        uint e0 = w0 & 0xFFu, e1 = (w0 >> 8) & 0xFFu;
+        pal[0] = e0; pal[1] = e1;
+        if (e0 > e1) {
+            for (uint i = 2u; i < 8u; ++i) pal[i] = ((8u - i) * e0 + (i - 1u) * e1 + 3u) / 7u;
+        } else {
+            for (uint i = 2u; i < 6u; ++i) pal[i] = ((6u - i) * e0 + (i - 1u) * e1 + 2u) / 5u;
+            pal[6] = 0u; pal[7] = 255u;
+        }
+    } else {
+        int e0 = int(bitfieldExtract(int(w0), 0, 8));
+        int e1 = int(bitfieldExtract(int(w0), 8, 8));
+        if (e0 == -128) e0 = -127;
+        if (e1 == -128) e1 = -127;
+        pal[0] = uint(e0) & 0xFFu; pal[1] = uint(e1) & 0xFFu;
+        if (e0 > e1) {
+            for (int i = 2; i < 8; ++i)
+                pal[i] = uint(int(round((float(8 - i) * float(e0) + float(i - 1) * float(e1)) / 7.0))) & 0xFFu;
+        } else {
+            for (int i = 2; i < 6; ++i)
+                pal[i] = uint(int(round((float(6 - i) * float(e0) + float(i - 1) * float(e1)) / 5.0))) & 0xFFu;
+            pal[6] = uint(-127) & 0xFFu; pal[7] = 127u;
+        }
+    }
+}
+
+uint extract_code(uint w0, uint w1, uint tid) {
     uint bit_off = 16u + tid * 3u;
     if (bit_off < 30u) return (w0 >> bit_off) & 7u;
     if (bit_off == 30u) return ((w0 >> 30) & 3u) | ((w1 & 1u) << 2);
@@ -27,52 +52,28 @@ uint extract_bc4_code(uint w0, uint w1, uint tid) {
     return (w1 >> (bit_off - 32u)) & 7u;
 }
 
-uint decode_channel(uint w0, uint w1, uint tid, bool is_snorm) {
-    uint code = extract_bc4_code(w0, w1, tid);
-    if (!is_snorm) {
-        uint e0 = w0 & 0xFFu;
-        uint e1 = (w0 >> 8) & 0xFFu;
-        if (code == 0u) return e0;
-        if (code == 1u) return e1;
-        if (e0 > e1) {
-            return ((8u - code) * e0 + (code - 1u) * e1 + 3u) / 7u;
-        } else {
-            if (code == 6u) return 0u;
-            if (code == 7u) return 255u;
-            return ((6u - code) * e0 + (code - 1u) * e1 + 2u) / 5u;
-        }
-    } else {
-        int e0 = int(bitfieldExtract(int(w0), 0, 8));
-        int e1 = int(bitfieldExtract(int(w0), 8, 8));
-        if (e0 == -128) e0 = -127;
-        if (e1 == -128) e1 = -127;
-        int val;
-        if (code == 0u) val = e0;
-        else if (code == 1u) val = e1;
-        else if (e0 > e1) {
-            val = int(round((float(8 - int(code)) * float(e0) + float(int(code) - 1) * float(e1)) / 7.0));
-        } else {
-            if (code == 6u) val = -127;
-            else if (code == 7u) val = 127;
-            else val = int(round((float(6 - int(code)) * float(e0) + float(int(code) - 1) * float(e1)) / 5.0));
-        }
-        return uint(val) & 0xFFu;
-    }
-}
-
 void main() {
-    uint bx = gl_WorkGroupID.x;
-    uint by = gl_WorkGroupID.y;
-    uint lx = gl_LocalInvocationID.x;
-    uint ly = gl_LocalInvocationID.y;
-    uint px = bx * 4u + lx;
-    uint py = by * 4u + ly;
-    if (px >= pc.img_width || py >= pc.img_height) return;
+    uint bx = gl_GlobalInvocationID.x, by = gl_GlobalInvocationID.y;
+    uint base_x = bx * 4u, base_y = by * 4u;
+    if (base_x >= pc.img_width || base_y >= pc.img_height) return;
 
     uint base = pc.src_word_offset + (by * pc.row_stride_blocks + bx) * 4u;
+    uint r0 = src.data[base], r1 = src.data[base + 1u];
+    uint g0 = src.data[base + 2u], g1 = src.data[base + 3u];
     bool is_snorm = (pc.mode_flags & 1u) != 0u;
-    uint tid = ly * 4u + lx;
-    uint r = decode_channel(src.data[base],      src.data[base + 1u], tid, is_snorm);
-    uint g = decode_channel(src.data[base + 2u], src.data[base + 3u], tid, is_snorm);
-    imageStore(dstImg, ivec2(pc.dst_offset_x + px, pc.dst_offset_y + py), uvec4(r, g, 0u, 0u));
+    uint rpal[8], gpal[8];
+    build_pal(r0, is_snorm, rpal);
+    build_pal(g0, is_snorm, gpal);
+
+    for (uint ly = 0u; ly < 4u; ++ly) {
+        uint py = base_y + ly;
+        if (py >= pc.img_height) break;
+        for (uint lx = 0u; lx < 4u; ++lx) {
+            uint px = base_x + lx;
+            if (px >= pc.img_width) break;
+            uint tid = ly * 4u + lx;
+            imageStore(dstImg, ivec2(pc.dst_offset_x + px, pc.dst_offset_y + py),
+                       uvec4(rpal[extract_code(r0, r1, tid)], gpal[extract_code(g0, g1, tid)], 0u, 0u));
+        }
+    }
 }

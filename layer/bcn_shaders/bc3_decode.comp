@@ -1,12 +1,10 @@
 #version 450
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026-2027 Ammar Ashraf
-layout(local_size_x = 4, local_size_y = 4, local_size_z = 1) in;
+// Block-4x4 Turbo BC3 Decoder (16 pixels per invocation, precomputed 8-alpha & 4-color palettes).
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-layout(std430, set = 0, binding = 0) readonly buffer SrcBuf {
-    uint data[];
-} src;
-
+layout(std430, set = 0, binding = 0) readonly buffer SrcBuf { uint data[]; } src;
 layout(set = 0, binding = 1, rgba8) writeonly uniform image2D dstImg;
 
 layout(push_constant) uniform PC {
@@ -28,39 +26,11 @@ vec3 unpack565(uint c) {
                 float((b << 3) | (b >> 2))) / 255.0;
 }
 
-float decode_bc4_unorm(uint w0, uint w1, uint tid) {
-    uint a0 = w0 & 0xFFu;
-    uint a1 = (w0 >> 8) & 0xFFu;
-    uint bit_off = 16u + tid * 3u;
-    uint code;
-    if (bit_off < 30u) {
-        code = (w0 >> bit_off) & 7u;
-    } else if (bit_off == 30u) {
-        code = ((w0 >> 30) & 3u) | ((w1 & 1u) << 2);
-    } else if (bit_off == 31u) {
-        code = ((w0 >> 31) & 1u) | ((w1 & 3u) << 1);
-    } else {
-        code = (w1 >> (bit_off - 32u)) & 7u;
-    }
-    if (code == 0u) return float(a0) / 255.0;
-    if (code == 1u) return float(a1) / 255.0;
-    if (a0 > a1) {
-        return (float(8u - code) * float(a0) + float(code - 1u) * float(a1)) / (7.0 * 255.0);
-    } else {
-        if (code == 6u) return 0.0;
-        if (code == 7u) return 1.0;
-        return (float(6u - code) * float(a0) + float(code - 1u) * float(a1)) / (5.0 * 255.0);
-    }
-}
-
 void main() {
-    uint bx = gl_WorkGroupID.x;
-    uint by = gl_WorkGroupID.y;
-    uint lx = gl_LocalInvocationID.x;
-    uint ly = gl_LocalInvocationID.y;
-    uint px = bx * 4u + lx;
-    uint py = by * 4u + ly;
-    if (px >= pc.img_width || py >= pc.img_height) return;
+    uint bx = gl_GlobalInvocationID.x;
+    uint by = gl_GlobalInvocationID.y;
+    uint base_x = bx * 4u, base_y = by * 4u;
+    if (base_x >= pc.img_width || base_y >= pc.img_height) return;
 
     uint base = pc.src_word_offset + (by * pc.row_stride_blocks + bx) * 4u;
     uint aw0 = src.data[base];
@@ -68,20 +38,42 @@ void main() {
     uint cw0 = src.data[base + 2u];
     uint cw1 = src.data[base + 3u];
 
-    uint tid = ly * 4u + lx;
-    float alpha = decode_bc4_unorm(aw0, aw1, tid);
+    uint a0 = aw0 & 0xFFu;
+    uint a1 = (aw0 >> 8) & 0xFFu;
+    float apal[8];
+    apal[0] = float(a0) / 255.0;
+    apal[1] = float(a1) / 255.0;
+    if (a0 > a1) {
+        for (uint i = 2u; i < 8u; ++i)
+            apal[i] = (float(8u - i) * float(a0) + float(i - 1u) * float(a1)) / (7.0 * 255.0);
+    } else {
+        for (uint i = 2u; i < 6u; ++i)
+            apal[i] = (float(6u - i) * float(a0) + float(i - 1u) * float(a1)) / (5.0 * 255.0);
+        apal[6] = 0.0; apal[7] = 1.0;
+    }
 
-    uint c0 = cw0 & 0xFFFFu;
-    uint c1 = (cw0 >> 16) & 0xFFFFu;
-    vec3 rgb0 = unpack565(c0);
-    vec3 rgb1 = unpack565(c1);
+    vec3 rgb0 = unpack565(cw0 & 0xFFFFu);
+    vec3 rgb1 = unpack565((cw0 >> 16) & 0xFFFFu);
+    vec3 cpal[4];
+    cpal[0] = rgb0; cpal[1] = rgb1;
+    cpal[2] = (2.0 * rgb0 + rgb1) / 3.0;
+    cpal[3] = (rgb0 + 2.0 * rgb1) / 3.0;
 
-    uint idx = (cw1 >> (tid * 2u)) & 3u;
-    vec3 rgb;
-    if (idx == 0u) rgb = rgb0;
-    else if (idx == 1u) rgb = rgb1;
-    else if (idx == 2u) rgb = (2.0 * rgb0 + rgb1) / 3.0;
-    else rgb = (rgb0 + 2.0 * rgb1) / 3.0;
-
-    imageStore(dstImg, ivec2(pc.dst_offset_x + px, pc.dst_offset_y + py), vec4(rgb, alpha));
+    for (uint ly = 0u; ly < 4u; ++ly) {
+        uint py = base_y + ly;
+        if (py >= pc.img_height) break;
+        for (uint lx = 0u; lx < 4u; ++lx) {
+            uint px = base_x + lx;
+            if (px >= pc.img_width) break;
+            uint tid = ly * 4u + lx;
+            uint bit_off = 16u + tid * 3u;
+            uint code;
+            if (bit_off < 30u) code = (aw0 >> bit_off) & 7u;
+            else if (bit_off == 30u) code = ((aw0 >> 30) & 3u) | ((aw1 & 1u) << 2);
+            else if (bit_off == 31u) code = ((aw0 >> 31) & 1u) | ((aw1 & 3u) << 1);
+            else code = (aw1 >> (bit_off - 32u)) & 7u;
+            uint idx = (cw1 >> (tid * 2u)) & 3u;
+            imageStore(dstImg, ivec2(pc.dst_offset_x + px, pc.dst_offset_y + py), vec4(cpal[idx], apal[code]));
+        }
+    }
 }

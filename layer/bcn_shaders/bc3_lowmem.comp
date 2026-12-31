@@ -1,0 +1,74 @@
+#version 450
+/*
+ * Copyright (c) 2026-2027 Ammar Ashraf
+ * SPDX-License-Identifier: MIT
+ *
+ * Parsnip PANVK_BC_MODE=lowmem Block-4x4 Turbo BC3 -> RGBA4444 (r16ui) decoder (50% VRAM).
+ */
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(std430, binding = 0) readonly buffer SrcBuf { uint data[]; };
+layout(binding = 1, r16ui) writeonly uniform uimage2D dstImg;
+
+layout(push_constant) uniform PC {
+    uint src_word_offset;
+    uint img_width;
+    uint img_height;
+    uint row_stride_blocks;
+    uint dst_offset_x;
+    uint dst_offset_y;
+    uint mode_flags;
+} pc;
+
+uvec3 unpack565_to4(uint c) {
+    uint r = ((c >> 11) & 31u) >> 1;
+    uint g = ((c >> 5) & 63u) >> 2;
+    uint b = (c & 31u) >> 1;
+    return uvec3(r, g, b);
+}
+
+void main() {
+    uint bx = gl_GlobalInvocationID.x, by = gl_GlobalInvocationID.y;
+    uint base_x = bx * 4u, base_y = by * 4u;
+    if (base_x >= pc.img_width || base_y >= pc.img_height) return;
+
+    uint base = pc.src_word_offset + (by * pc.row_stride_blocks + bx) * 4u;
+    uint aw0 = data[base], aw1 = data[base + 1u];
+    uint cw0 = data[base + 2u], cw1 = data[base + 3u];
+
+    uint a0 = aw0 & 0xFFu, a1 = (aw0 >> 8) & 0xFFu;
+    uint apal[8];
+    apal[0] = a0 >> 4; apal[1] = a1 >> 4;
+    if (a0 > a1) {
+        for (uint i = 2u; i < 8u; ++i) apal[i] = (((8u - i) * a0 + (i - 1u) * a1 + 3u) / 7u) >> 4;
+    } else {
+        for (uint i = 2u; i < 6u; ++i) apal[i] = (((6u - i) * a0 + (i - 1u) * a1 + 2u) / 5u) >> 4;
+        apal[6] = 0u; apal[7] = 15u;
+    }
+
+    uvec3 c0 = unpack565_to4(cw0 & 0xFFFFu);
+    uvec3 c1 = unpack565_to4((cw0 >> 16) & 0xFFFFu);
+    uvec3 cpal[4];
+    cpal[0] = c0; cpal[1] = c1;
+    cpal[2] = (2u * c0 + c1 + 1u) / 3u;
+    cpal[3] = (c0 + 2u * c1 + 1u) / 3u;
+
+    for (uint ly = 0u; ly < 4u; ++ly) {
+        uint py = base_y + ly;
+        if (py >= pc.img_height) break;
+        for (uint lx = 0u; lx < 4u; ++lx) {
+            uint px = base_x + lx;
+            if (px >= pc.img_width) break;
+            uint tid = ly * 4u + lx;
+            uint bit_off = 16u + tid * 3u;
+            uint code;
+            if (bit_off < 30u) code = (aw0 >> bit_off) & 7u;
+            else if (bit_off == 30u) code = ((aw0 >> 30) & 3u) | ((aw1 & 1u) << 2);
+            else if (bit_off == 31u) code = ((aw0 >> 31) & 1u) | ((aw1 & 3u) << 1);
+            else code = (aw1 >> (bit_off - 32u)) & 7u;
+            uvec3 rgb = cpal[(cw1 >> (tid * 2u)) & 3u];
+            uint packed = ((rgb.r & 15u) << 12) | ((rgb.g & 15u) << 8) | ((rgb.b & 15u) << 4) | (apal[code] & 15u);
+            imageStore(dstImg, ivec2(int(pc.dst_offset_x + px), int(pc.dst_offset_y + py)), uvec4(packed, 0u, 0u, 0u));
+        }
+    }
+}

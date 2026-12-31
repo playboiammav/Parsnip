@@ -1277,7 +1277,7 @@ index 0e7a6ce..856b52a 100644
  struct panvk_pool_properties {
     /* BO flags to use in the pool */
 diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
-index 9c14f7f..1fa8bf9 100644
+index 9c14f7f..b3f6a70 100644
 --- a/src/panfrost/vulkan/panvk_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_physical_device.c
 @@ -31,6 +31,9 @@
@@ -1341,7 +1341,7 @@ index 9c14f7f..1fa8bf9 100644
     _mesa_blake3_update(&blake3_ctx, &device->kmod.dev->props.gpu_id,
                       sizeof(device->kmod.dev->props.gpu_id));
  
-+   static const char parsnip_ver[] = "Parsnip-v12.0-r14";
++   static const char parsnip_ver[] = "Parsnip-v13.0-r15";
 +   _mesa_blake3_update(&blake3_ctx, parsnip_ver, sizeof(parsnip_ver));
 +
     unsigned char blake3[BLAKE3_KEY_LEN];
@@ -1524,7 +1524,7 @@ index b428348..b5aa934 100644
     if (!device->kmod.dev) {
        result = panvk_errorf(instance, VK_ERROR_OUT_OF_HOST_MEMORY,
 diff --git a/src/panfrost/vulkan/panvk_vX_physical_device.c b/src/panfrost/vulkan/panvk_vX_physical_device.c
-index c342e59..2b00c23 100644
+index c342e59..ec0436a 100644
 --- a/src/panfrost/vulkan/panvk_vX_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_vX_physical_device.c
 @@ -50,7 +50,10 @@ panvk_per_arch(get_physical_device_extensions)(
@@ -1665,7 +1665,7 @@ index c342e59..2b00c23 100644
     snprintf(properties->driverName, VK_MAX_DRIVER_NAME_SIZE, "panvk");
     snprintf(properties->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
 -            "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
-+            "Mesa " PACKAGE_VERSION " (Parsnip v12.0-r14)");
++            "Mesa " PACKAGE_VERSION " (Parsnip v13.0-r15)");
  
     if (instance->drirc.misc.enable_gs_xfb) {
        properties->maxGeometryShaderInvocations = 32;
@@ -1858,10 +1858,10 @@ index 7148e09..8689be3 100644
  		# That may cause symbol collision, so explicitly demote everything.
 diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
 new file mode 100644
-index 0000000..e72fc0c
+index 0000000..c8e1d9b
 --- /dev/null
 +++ b/src/panfrost/lib/kmod/kbase_kmod.c
-@@ -0,0 +1,1794 @@
+@@ -0,0 +1,1806 @@
 +/*
 + * SPDX-License-Identifier: MIT
 + * Copyright (c) 2026-2027 Ammar Ashraf
@@ -2231,6 +2231,18 @@ index 0000000..e72fc0c
 +   if (has_timeout) {
 +      ts.tv_sec = timeout_nsec / 1000000000LL;
 +      ts.tv_nsec = timeout_nsec % 1000000000LL;
++   } else {
++      /* GPU Hang Watchdog (PARSNIP_WATCHDOG_MS, default 8000 ms; 0 = infinite) */
++      const char *wd = getenv("PARSNIP_WATCHDOG_MS");
++      long wd_ms = (wd && wd[0]) ? strtol(wd, NULL, 10) : 8000L;
++      if (wd_ms > 0) {
++         clock_gettime(CLOCK_MONOTONIC, &ts);
++         uint64_t end_ns = (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec +
++                           (uint64_t)wd_ms * 1000000ULL;
++         ts.tv_sec = (time_t)(end_ns / 1000000000ULL);
++         ts.tv_nsec = (long)(end_ns % 1000000000ULL);
++         has_timeout = true;
++      }
 +   }
 +
 +   pthread_mutex_lock(&g_sync_lock);

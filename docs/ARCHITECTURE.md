@@ -159,3 +159,13 @@ Furthermore, `pan_kmod_kbase_ioctl` dispatches DRM syncobj ioctls by `_IOC_NR(op
 - **Block-4×4 Turbo BC1 & `lowmem` Decoders (`bc1_decode.comp` / `bc1_lowmem.comp` / `panvk_bcn_builtin.c`):** Upgraded `BC1` and `BC1_lowmem` to decode an entire 4×4 block (16 pixels) per compute invocation with a precomputed 4-color palette (`1.40 ms` for `1024×1024` on Mali-G57 MC2), added `VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT` for 3D BCn images, and verified 4-layer 2D Array BC1 decoding.
 - **Mesa 26.2/27.0 Extension Audit:** Verified `VK_EXT_image_2d_view_of_3d`, `VK_EXT_scalar_block_layout`, `VK_EXT_depth_clip_control`, and `VK_EXT_border_color_swizzle` active on `v9` JM (`VK_EXT_conservative_rasterization` honestly gated to `v11+`).
 - **Legal & Copyright Overhaul:** Standardized `Copyright © 2026-2027 Ammar Ashraf` (`MIT License`) across all authored files and added [NOTICE.md](../NOTICE.md).
+
+---
+
+## v13.0 (`r15`) 200-Issue Master Edition Additions
+
+- **Immutable `.note.parsnip` ELF Provenance (`kbase_standalone_shims.c` / `mali_compat_layer.c` / `parsnip_probe.c`):** Embedded a spec-compliant `Elf64_Nhdr` (`n_type = 0x50415253`, `"PARSNIP"`) section preserved across `llvm-strip --strip-unneeded`, safely traversed by Mesa's `build_id_find_nhdr_for_addr()`, and verified via `parsnip-probe --verify` and `parsnip-probe --json`.
+- **Block-4×4 Turbo `BC1–BC5` & Expanded `lowmem` (`layer/bcn_shaders/` / `panvk_bcn_builtin.c`):** Upgraded `BC2`, `BC3`, `BC4`, and `BC5` to Block-4×4 per invocation alongside `BC1`, and added `bc3_lowmem.comp` (`R4G4B4A4_UNORM_PACK16`, exact 50.0% VRAM reduction).
+- **Per-App `[package.name]` Profiles, Scoped-Storage Lookup & 4 MiB Log Cap (`panvk_bcn_builtin.c`):** Matches INI `[section]` headers against `/proc/self/cmdline`, searches 5 config paths, and auto-rotates `parsnip_log.txt` at 4 MiB.
+- **GPU Hang Watchdog (`kbase_kmod.c`):** Added configurable `PARSNIP_WATCHDOG_MS` (default `8000 ms`, `0`=infinite) in `kbase_sync_wait` with per-device `device_lost` isolation.
+- **200-Issue Audit & Sponsorship:** Added [docs/AUDIT_200_ISSUES.md](AUDIT_200_ISSUES.md) and `.github/FUNDING.yml`.
