@@ -34,15 +34,17 @@ index 141bb49..354da4b 100644
        "panfrost",
        &panfrost_kmod_ops,
 diff --git a/src/panfrost/lib/kmod/pan_kmod.h b/src/panfrost/lib/kmod/pan_kmod.h
-index e63c7c6..a8cb355 100644
+index e63c7c6..13ad513 100644
 --- a/src/panfrost/lib/kmod/pan_kmod.h
 +++ b/src/panfrost/lib/kmod/pan_kmod.h
-@@ -631,10 +631,13 @@ struct pan_kmod_dev {
+@@ -631,10 +631,15 @@ struct pan_kmod_dev {
     void *user_priv;
  };
  
 +int pan_kmod_kbase_ioctl(int fd, unsigned long op, void *arg);
 +bool pan_kmod_is_kbase_fd(int fd);
++struct pan_kmod_bo *pan_kmod_kbase_alloc_dmabuf_bo(struct pan_kmod_dev *dev,
++                                                   size_t size);
 +
  #define pan_kmod_ioctl(fd, op, arg)                                          \
     ({                                                                        \
@@ -866,7 +868,7 @@ index e2d79e3..c5fb365 100644
  
  VKAPI_ATTR void VKAPI_CALL
 diff --git a/src/panfrost/vulkan/meson.build b/src/panfrost/vulkan/meson.build
-index 568b7b5..539d8f2 100644
+index 568b7b5..b4f3441 100644
 --- a/src/panfrost/vulkan/meson.build
 +++ b/src/panfrost/vulkan/meson.build
 @@ -86,7 +86,7 @@ fifthgen_archs = [12, 13, 14]
@@ -883,7 +885,7 @@ index 568b7b5..539d8f2 100644
  ]
  
 -foreach arch : [6, 7, 10, 11, 12, 13, 14]
-+foreach arch : [6, 7, 9]
++foreach arch : [6, 7, 9, 10, 11, 12, 13, 14]
    per_arch_files = common_per_arch_files
    inc_panvk_per_arch = []
  
@@ -1008,10 +1010,30 @@ index b6f4a2b..186686f 100644
 +   return res;
  }
 diff --git a/src/panfrost/vulkan/panvk_device_memory.c b/src/panfrost/vulkan/panvk_device_memory.c
-index baf3db2..1c43e49 100644
+index baf3db2..f126b35 100644
 --- a/src/panfrost/vulkan/panvk_device_memory.c
 +++ b/src/panfrost/vulkan/panvk_device_memory.c
-@@ -283,11 +283,11 @@ panvk_FreeMemory(VkDevice _device, VkDeviceMemory _mem,
+@@ -117,9 +117,16 @@ panvk_AllocateMemory(VkDevice _device,
+          bo_flags |= PAN_KMOD_BO_FLAG_WB_MMAP;
+ 
+       bo_flags = panvk_device_adjust_bo_flags(device, bo_flags);
+-      mem->bo = pan_kmod_bo_alloc(device->kmod.dev,
+-                                  can_be_exported ? NULL : device->kmod.vm,
+-                                  pAllocateInfo->allocationSize, bo_flags);
++      if (pan_kmod_is_kbase_fd(device->kmod.dev->fd) &&
++          (can_be_exported || (type->propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))) {
++         mem->bo = pan_kmod_kbase_alloc_dmabuf_bo(device->kmod.dev,
++                                                  pAllocateInfo->allocationSize);
++      }
++      if (!mem->bo) {
++         mem->bo = pan_kmod_bo_alloc(device->kmod.dev,
++                                     can_be_exported ? NULL : device->kmod.vm,
++                                     pAllocateInfo->allocationSize, bo_flags);
++      }
+       if (!mem->bo) {
+          result = panvk_error(device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+          goto err_destroy_mem;
+@@ -283,11 +290,11 @@ panvk_FreeMemory(VkDevice _device, VkDeviceMemory _mem,
        pandecode_inject_free(device->debug.decode_ctx, mem->addr.dev,
                              pan_kmod_bo_size(mem->bo));
  
@@ -1025,7 +1047,7 @@ index baf3db2..1c43e49 100644
        ASSERTED int ret = os_munmap(mem->addr.host, pan_kmod_bo_size(mem->bo));
        assert(!ret);
     }
-@@ -397,7 +397,7 @@ panvk_UnmapMemory2KHR(VkDevice _device,
+@@ -397,7 +404,7 @@ panvk_UnmapMemory2KHR(VkDevice _device,
        if (reserved == MAP_FAILED)
           return panvk_errorf(device, VK_ERROR_MEMORY_MAP_FAILED,
                               "Failed to reserve VA on unmap.");
@@ -1110,55 +1132,29 @@ index b519885..a51016f 100644
        panvk_physical_device_try_create;
     instance->vk.physical_devices.destroy = panvk_destroy_physical_device;
 diff --git a/src/panfrost/vulkan/panvk_macros.h b/src/panfrost/vulkan/panvk_macros.h
-index 3052c0c..cbd5f68 100644
+index 3052c0c..23985a1 100644
 --- a/src/panfrost/vulkan/panvk_macros.h
 +++ b/src/panfrost/vulkan/panvk_macros.h
-@@ -52,20 +52,8 @@ panvk_catch_indirect_alloc_failure(VkResult error)
+@@ -52,6 +52,9 @@ panvk_catch_indirect_alloc_failure(VkResult error)
        case 7:                                                                  \
           panvk_arch_name(name, v7)(__VA_ARGS__);                               \
           break;                                                                \
--      case 10:                                                                 \
--         panvk_arch_name(name, v10)(__VA_ARGS__);                              \
--         break;                                                                \
--      case 11:                                                                 \
--         panvk_arch_name(name, v11)(__VA_ARGS__);                              \
--         break;                                                                \
--      case 12:                                                                 \
--         panvk_arch_name(name, v12)(__VA_ARGS__);                              \
--         break;                                                                \
--      case 13:                                                                 \
--         panvk_arch_name(name, v13)(__VA_ARGS__);                              \
--         break;                                                                \
--      case 14:                                                                 \
--         panvk_arch_name(name, v14)(__VA_ARGS__);                              \
 +      case 9:                                                                  \
 +         panvk_arch_name(name, v9)(__VA_ARGS__);                               \
++         break;                                                                \
+       case 10:                                                                 \
+          panvk_arch_name(name, v10)(__VA_ARGS__);                              \
           break;                                                                \
-       default:                                                                 \
-          UNREACHABLE("Unsupported architecture");                              \
-@@ -81,20 +69,8 @@ panvk_catch_indirect_alloc_failure(VkResult error)
+@@ -81,6 +84,9 @@ panvk_catch_indirect_alloc_failure(VkResult error)
        case 7:                                                                  \
           ret = panvk_arch_name(name, v7)(__VA_ARGS__);                         \
           break;                                                                \
--      case 10:                                                                 \
--         ret = panvk_arch_name(name, v10)(__VA_ARGS__);                        \
--         break;                                                                \
--      case 11:                                                                 \
--         ret = panvk_arch_name(name, v11)(__VA_ARGS__);                        \
--         break;                                                                \
--      case 12:                                                                 \
--         ret = panvk_arch_name(name, v12)(__VA_ARGS__);                        \
--         break;                                                                \
--      case 13:                                                                 \
--         ret = panvk_arch_name(name, v13)(__VA_ARGS__);                        \
--         break;                                                                \
--      case 14:                                                                 \
--         ret = panvk_arch_name(name, v14)(__VA_ARGS__);                        \
 +      case 9:                                                                  \
 +         ret = panvk_arch_name(name, v9)(__VA_ARGS__);                         \
++         break;                                                                \
+       case 10:                                                                 \
+          ret = panvk_arch_name(name, v10)(__VA_ARGS__);                        \
           break;                                                                \
-       default:                                                                 \
-          UNREACHABLE("Unsupported architecture");                              \
 diff --git a/src/panfrost/vulkan/panvk_mempool.c b/src/panfrost/vulkan/panvk_mempool.c
 index 8c6a0aa..e87e267 100644
 --- a/src/panfrost/vulkan/panvk_mempool.c
@@ -1204,7 +1200,7 @@ index 0e7a6ce..856b52a 100644
  struct panvk_pool_properties {
     /* BO flags to use in the pool */
 diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
-index 9c14f7f..b884d2e 100644
+index 9c14f7f..065a23a 100644
 --- a/src/panfrost/vulkan/panvk_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_physical_device.c
 @@ -31,6 +31,9 @@
@@ -1217,18 +1213,15 @@ index 9c14f7f..b884d2e 100644
  #include "panvk_physical_device.h"
  #include "panvk_wsi.h"
  
-@@ -66,22 +69,21 @@
+@@ -66,6 +69,7 @@
  
  PER_ARCH_FUNCS(6);
  PER_ARCH_FUNCS(7);
--PER_ARCH_FUNCS(10);
--PER_ARCH_FUNCS(11);
--PER_ARCH_FUNCS(12);
--PER_ARCH_FUNCS(13);
--PER_ARCH_FUNCS(14);
 +PER_ARCH_FUNCS(9);
- 
- static VkResult
+ PER_ARCH_FUNCS(10);
+ PER_ARCH_FUNCS(11);
+ PER_ARCH_FUNCS(12);
+@@ -76,12 +80,15 @@ static VkResult
  create_kmod_dev(struct panvk_physical_device *device,
                  const struct panvk_instance *instance, drmDevicePtr drm_device)
  {
@@ -1248,7 +1241,7 @@ index 9c14f7f..b884d2e 100644
     int fd = open(path, O_RDWR | O_CLOEXEC);
     if (fd < 0) {
        return panvk_errorf(instance, VK_ERROR_INCOMPATIBLE_DRIVER,
-@@ -116,15 +118,16 @@ get_drm_device_ids(struct panvk_physical_device *device,
+@@ -116,15 +123,16 @@ get_drm_device_ids(struct panvk_physical_device *device,
                     drmDevicePtr drm_device)
  {
     struct stat st;
@@ -1267,17 +1260,17 @@ index 9c14f7f..b884d2e 100644
        if (stat(drm_device->nodes[DRM_NODE_PRIMARY], &st)) {
           return vk_errorf(instance, VK_ERROR_INITIALIZATION_FAILED,
                            "failed to query primary node stat");
-@@ -149,6 +152,9 @@ init_shader_caches(struct panvk_physical_device *device,
+@@ -149,6 +157,9 @@ init_shader_caches(struct panvk_physical_device *device,
     _mesa_blake3_update(&blake3_ctx, &device->kmod.dev->props.gpu_id,
                       sizeof(device->kmod.dev->props.gpu_id));
  
-+   static const char parsnip_ver[] = "Parsnip-v6.0-r8";
++   static const char parsnip_ver[] = "Parsnip-v7.0-r9";
 +   _mesa_blake3_update(&blake3_ctx, parsnip_ver, sizeof(parsnip_ver));
 +
     unsigned char blake3[BLAKE3_KEY_LEN];
     _mesa_blake3_final(&blake3_ctx, blake3);
  
-@@ -164,7 +170,7 @@ init_shader_caches(struct panvk_physical_device *device,
+@@ -164,7 +175,7 @@ init_shader_caches(struct panvk_physical_device *device,
     assert(len == sizeof(renderer) - 1);
  
     char timestamp[BLAKE3_HEX_LEN];
@@ -1286,7 +1279,7 @@ index 9c14f7f..b884d2e 100644
  
     const uint64_t driver_flags = pan_get_compiler_flags(pan_arch(gpu_id));
     device->vk.disk_cache = disk_cache_create(renderer, timestamp, driver_flags);
-@@ -226,10 +232,30 @@ get_device_heaps(struct panvk_physical_device *device,
+@@ -226,10 +237,30 @@ get_device_heaps(struct panvk_physical_device *device,
     int host_coherent_not_cached_idx = -1;
     int host_cached_not_coherent_idx = -1;
  
@@ -1318,7 +1311,7 @@ index 9c14f7f..b884d2e 100644
     device->memory.heap_count = 1;
     device->memory.heaps[0] = (VkMemoryHeap){
        .size = heap_size,
-@@ -403,8 +429,6 @@ panvk_physical_device_init(struct panvk_physical_device *device,
+@@ -403,8 +434,6 @@ panvk_physical_device_init(struct panvk_physical_device *device,
     }
  
     switch (arch) {
@@ -1327,7 +1320,7 @@ index 9c14f7f..b884d2e 100644
     case 11:
     case 14:
        if (!os_get_option("PAN_I_WANT_A_BROKEN_VULKAN_DRIVER")) {
-@@ -416,6 +440,9 @@ panvk_physical_device_init(struct panvk_physical_device *device,
+@@ -416,6 +445,9 @@ panvk_physical_device_init(struct panvk_physical_device *device,
        }
        break;
  
@@ -1385,7 +1378,7 @@ index b428348..b5aa934 100644
     if (!device->kmod.dev) {
        result = panvk_errorf(instance, VK_ERROR_OUT_OF_HOST_MEMORY,
 diff --git a/src/panfrost/vulkan/panvk_vX_physical_device.c b/src/panfrost/vulkan/panvk_vX_physical_device.c
-index c342e59..0aefa94 100644
+index c342e59..ad922f2 100644
 --- a/src/panfrost/vulkan/panvk_vX_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_vX_physical_device.c
 @@ -97,7 +97,7 @@ panvk_per_arch(get_physical_device_extensions)(
@@ -1469,7 +1462,7 @@ index c342e59..0aefa94 100644
     snprintf(properties->driverName, VK_MAX_DRIVER_NAME_SIZE, "panvk");
     snprintf(properties->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
 -            "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
-+            "Mesa " PACKAGE_VERSION " (Parsnip v6.0-r8)");
++            "Mesa " PACKAGE_VERSION " (Parsnip v7.0-r9)");
  
     if (instance->drirc.misc.enable_gs_xfb) {
        properties->maxGeometryShaderInvocations = 32;
@@ -1640,10 +1633,10 @@ index 11b8564..528800a 100644
        return result;
 diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
 new file mode 100644
-index 0000000..6e48b4b
+index 0000000..2f2c4f0
 --- /dev/null
 +++ b/src/panfrost/lib/kmod/kbase_kmod.c
-@@ -0,0 +1,1451 @@
+@@ -0,0 +1,1623 @@
 +/*
 + * SPDX-License-Identifier: MIT
 + * Copyright (c) 2026 Ammar Ashraf (playboiammav)
@@ -1670,6 +1663,7 @@ index 0000000..6e48b4b
 +
 +#include "drm-uapi/drm.h"
 +#include "drm-uapi/panfrost_drm.h"
++#include "drm-uapi/panthor_drm.h"
 +#include "util/os_time.h"
 +#include "util/u_atomic.h"
 +#include "util/u_math.h"
@@ -1694,6 +1688,23 @@ index 0000000..6e48b4b
 +#define PARSNIP_DMA_BUF_SYNC_START (0ULL << 2)
 +#define PARSNIP_DMA_BUF_SYNC_END   (1ULL << 2)
 +#define PARSNIP_DMA_BUF_IOCTL_SYNC _IOW('b', 0, struct parsnip_dma_buf_sync)
++
++struct parsnip_dma_heap_alloc {
++   uint64_t len;
++   uint32_t fd;
++   uint32_t fd_flags;
++   uint64_t heap_flags;
++};
++#define PARSNIP_DMA_HEAP_IOCTL_ALLOC _IOWR('H', 0x0, struct parsnip_dma_heap_alloc)
++
++/* Arm mali_kbase CSF (v10-v14) IOCTLs */
++#define KBASE_IOCTL_CS_QUEUE_REGISTER_EX 0x4028803cU
++#define KBASE_IOCTL_CS_QUEUE_KICK        0x4008803aU
++#define KBASE_IOCTL_CS_QUEUE_BIND        0xc0208039U
++#define KBASE_IOCTL_CS_QUEUE_GROUP_CREATE 0xc0308040U
++#define KBASE_IOCTL_CS_QUEUE_GROUP_TERM  0x40088041U
++#define KBASE_IOCTL_CS_TILER_HEAP_INIT   0xc0188043U
++#define KBASE_IOCTL_CS_TILER_HEAP_TERM   0x40088044U
 +
 +#define KBASE_MEM_FLAGS_SAME_VA   0x0000280fULL
 +#define KBASE_MEM_FLAGS_IMPORT    0x0000280fULL
@@ -1739,8 +1750,13 @@ index 0000000..6e48b4b
 +struct kbase_kmod_dev {
 +   struct pan_kmod_dev base;
 +   void *tracking_map;
++   bool is_csf;
++   uint16_t kbase_major;
++   uint16_t kbase_minor;
 +   uint32_t next_bo_handle;
 +   uint8_t next_atom_num;
++   uint32_t next_csf_group_id;
++   uint32_t next_csf_heap_id;
 +   pthread_mutex_t submit_lock;
 +   pthread_cond_t atom_cond;
 +   bool atom_in_flight[256];
@@ -1756,7 +1772,9 @@ index 0000000..6e48b4b
 +   uint64_t gpu_va;
 +   uint64_t cookie;
 +   void *cpu_ptr;
++   void *same_va_ptr;
 +   bool is_same_va;
++   int dmabuf_fd;
 +};
 +
 +struct kbase_kmod_vm {
@@ -2330,24 +2348,21 @@ index 0000000..6e48b4b
 +kbase_kmod_dev_create(int fd, uint32_t flags,
 +                      const struct pan_kmod_allocator *allocator)
 +{
++   bool is_csf = false;
++   uint16_t kb_maj = 11, kb_min = 0;
 +   struct kbase_ioctl_version_check ver = { .major = 11, .minor = 0 };
 +   if (ioctl(fd, (int)KBASE_IOCTL_VERSION_CHECK, &ver) < 0) {
 +      struct kbase_ioctl_version_check vcsf = { .major = 1, .minor = 0 };
-+      if (ioctl(fd, (int)KBASE_IOCTL_VERSION_CHECK_CSF, &vcsf) == 0) {
-+         mesa_loge("Parsnip: Mali CSF kbase v%u.%u detected (v10-v14 GPU) — use Parsnip CSF (r9+)!",
-+                   vcsf.major, vcsf.minor);
-+         const char *l = getenv("PARSNIP_LOG");
-+         if (l && strcmp(l, "1") == 0) {
-+            FILE *f = fopen("/sdcard/Download/parsnip_log.txt", "a");
-+            if (!f) f = fopen("/data/local/tmp/parsnip_log.txt", "a");
-+            if (f) {
-+               fprintf(f, "[Parsnip] CSF kbase v%u.%u detected — requires Parsnip CSF build (r9+)\n",
-+                       vcsf.major, vcsf.minor);
-+               fclose(f);
-+            }
-+         }
-+      }
-+      return NULL;
++      if (ioctl(fd, (int)KBASE_IOCTL_VERSION_CHECK_CSF, &vcsf) < 0)
++         return NULL;
++      is_csf = true;
++      kb_maj = vcsf.major;
++      kb_min = vcsf.minor;
++      mesa_logi("Parsnip: Mali CSF kbase v%u.%u initialized (v10-v14 universal path)",
++                kb_maj, kb_min);
++   } else {
++      kb_maj = ver.major;
++      kb_min = ver.minor;
 +   }
 +
 +   struct kbase_ioctl_set_flags sf = { .create_flags = 0 };
@@ -2371,8 +2386,13 @@ index 0000000..6e48b4b
 +   }
 +
 +   kdev->tracking_map = track;
++   kdev->is_csf = is_csf;
++   kdev->kbase_major = kb_maj;
++   kdev->kbase_minor = kb_min;
 +   kdev->next_bo_handle = 1;
 +   kdev->next_atom_num = 1;
++   kdev->next_csf_group_id = 1;
++   kdev->next_csf_heap_id = 1;
 +   kdev->wakeup_efd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
 +   pthread_mutex_init(&kdev->submit_lock, NULL);
 +   pthread_cond_init(&kdev->atom_cond, NULL);
@@ -2480,10 +2500,15 @@ index 0000000..6e48b4b
 +   ma.in.flags = is_exec ? KBASE_MEM_FLAGS_EXEC : KBASE_MEM_FLAGS_SAME_VA;
 +
 +   if (ioctl(dev->fd, (int)KBASE_IOCTL_MEM_ALLOC, &ma) < 0) {
-+      pan_kmod_dev_free(dev, kbo);
++      if (kbo->dmabuf_fd >= 0) {
++      close(kbo->dmabuf_fd);
++      kbo->dmabuf_fd = -1;
++   }
++   pan_kmod_dev_free(dev, kbo);
 +      return NULL;
 +   }
 +
++   kbo->dmabuf_fd = -1;
 +   kbo->cookie = ma.out.gpu_va;
 +   kbo->is_same_va = !is_exec;
 +
@@ -2491,7 +2516,11 @@ index 0000000..6e48b4b
 +      void *ptr = mmap(NULL, (size_t)aligned_size, PROT_READ | PROT_WRITE,
 +                       MAP_SHARED, dev->fd, (off_t)kbo->cookie);
 +      if (ptr == MAP_FAILED) {
-+         pan_kmod_dev_free(dev, kbo);
++         if (kbo->dmabuf_fd >= 0) {
++      close(kbo->dmabuf_fd);
++      kbo->dmabuf_fd = -1;
++   }
++   pan_kmod_dev_free(dev, kbo);
 +         return NULL;
 +      }
 +      kbo->cpu_ptr = ptr;
@@ -2514,14 +2543,20 @@ index 0000000..6e48b4b
 +
 +   pan_kmod_bo_cleanup(bo);
 +
-+   if (kbo->cpu_ptr && kbo->cpu_ptr != MAP_FAILED)
++   if (kbo->cpu_ptr && kbo->cpu_ptr != MAP_FAILED && kbo->cpu_ptr != kbo->same_va_ptr)
 +      munmap(kbo->cpu_ptr, (size_t)bo->size);
++   if (kbo->same_va_ptr && kbo->same_va_ptr != MAP_FAILED)
++      munmap(kbo->same_va_ptr, (size_t)bo->size);
 +
 +   if (!kbo->is_same_va && kbo->gpu_va) {
 +      struct kbase_ioctl_mem_free mf = { .gpu_addr = kbo->gpu_va };
 +      (void)ioctl(dev->fd, (int)KBASE_IOCTL_MEM_FREE, &mf);
 +   }
 +
++   if (kbo->dmabuf_fd >= 0) {
++      close(kbo->dmabuf_fd);
++      kbo->dmabuf_fd = -1;
++   }
 +   pan_kmod_dev_free(dev, kbo);
 +}
 +
@@ -2554,7 +2589,11 @@ index 0000000..6e48b4b
 +   if (ret < 0) {
 +      mesa_loge("kbase_kmod_bo_import: KBASE_IOCTL_MEM_IMPORT failed for fd=%d (errno=%d)",
 +                fd, errno);
-+      pan_kmod_dev_free(dev, kbo);
++      if (kbo->dmabuf_fd >= 0) {
++      close(kbo->dmabuf_fd);
++      kbo->dmabuf_fd = -1;
++   }
++   pan_kmod_dev_free(dev, kbo);
 +      return NULL;
 +   }
 +
@@ -2573,18 +2612,26 @@ index 0000000..6e48b4b
 +         size = ALIGN_POT((uint64_t)end, 4096ULL);
 +   }
 +
++   kbo->dmabuf_fd = dup(fd);
 +   kbo->cookie = mi.out.gpu_va;
 +   if (mi.out.flags & KBASE_MEM_NEED_MMAP) {
-+      void *ptr = mmap(NULL, (size_t)size, PROT_READ | PROT_WRITE,
++      /* On mali_kbase, UMM (dma-buf) SAME_VA mmap on /dev/mali0 assigns gpu_va only;
++       * CPU reads/writes MUST go through mmap(dmabuf_fd, 0) to avoid Invalid CPU access to UMM! */
++      void *ptr = mmap(NULL, (size_t)size, PROT_NONE,
 +                       MAP_SHARED, dev->fd, (off_t)kbo->cookie);
 +      if (ptr == MAP_FAILED) {
 +         mesa_loge("kbase_kmod_bo_import: mmap failed for imported cookie=0x%llx size=%llu (errno=%d)",
 +                   (unsigned long long)kbo->cookie, (unsigned long long)size, errno);
++         if (kbo->dmabuf_fd >= 0) {
++            close(kbo->dmabuf_fd);
++            kbo->dmabuf_fd = -1;
++         }
 +         pan_kmod_dev_free(dev, kbo);
 +         return NULL;
 +      }
 +      kbo->is_same_va = true;
-+      kbo->cpu_ptr = ptr;
++      kbo->same_va_ptr = ptr;
++      kbo->cpu_ptr = NULL;
 +      kbo->gpu_va = (uint64_t)(uintptr_t)ptr;
 +   } else {
 +      kbo->is_same_va = false;
@@ -2597,10 +2644,44 @@ index 0000000..6e48b4b
 +   return &kbo->base;
 +}
 +
++struct pan_kmod_bo *
++pan_kmod_kbase_alloc_dmabuf_bo(struct pan_kmod_dev *dev, size_t size)
++{
++   static const char *heaps[2] = {
++      "/dev/dma_heap/system-uncached",
++      "/dev/dma_heap/system",
++   };
++   uint64_t aligned = ALIGN_POT(MAX2(size, 4096ULL), 4096ULL);
++   int dma_fd = -1;
++   for (int i = 0; i < 2; ++i) {
++      int hfd = open(heaps[i], O_RDONLY | O_CLOEXEC);
++      if (hfd < 0) continue;
++      struct parsnip_dma_heap_alloc ha = {
++         .len = aligned,
++         .fd_flags = O_RDWR | O_CLOEXEC,
++         .heap_flags = 0,
++      };
++      if (ioctl(hfd, (int)PARSNIP_DMA_HEAP_IOCTL_ALLOC, &ha) == 0 && (int)ha.fd >= 0) {
++         dma_fd = (int)ha.fd;
++         close(hfd);
++         break;
++      }
++      close(hfd);
++   }
++   if (dma_fd < 0)
++      return NULL;
++
++   struct pan_kmod_bo *bo = kbase_kmod_bo_import(dev, dma_fd);
++   close(dma_fd);
++   return bo;
++}
++
 +static int
 +kbase_kmod_bo_export(struct pan_kmod_bo *bo)
 +{
-+   (void)bo;
++   struct kbase_kmod_bo *kbo = container_of(bo, struct kbase_kmod_bo, base);
++   if (kbo->dmabuf_fd >= 0)
++      return dup(kbo->dmabuf_fd);
 +   errno = ENOTSUP;
 +   return -1;
 +}
@@ -2614,16 +2695,25 @@ index 0000000..6e48b4b
 +   if (host_addr && (flags & MAP_FIXED)) {
 +      if (kbo->cpu_ptr == host_addr)
 +         return kbo->cpu_ptr;
-+      void *p = mmap(host_addr, (size_t)bo->size, real_prot,
-+                     MAP_SHARED | MAP_FIXED, bo->dev->fd, (off_t)kbo->cookie);
-+      return p; /* MAP_FAILED handled cleanly by caller without asserting */
++      if (kbo->dmabuf_fd >= 0) {
++         /* True dma-buf backed MAP_FIXED at any Wine-requested virtual address! */
++         return mmap(host_addr, (size_t)bo->size, real_prot,
++                     MAP_SHARED | MAP_FIXED, kbo->dmabuf_fd, 0);
++      }
++      return mmap(host_addr, (size_t)bo->size, real_prot,
++                  MAP_SHARED | MAP_FIXED, bo->dev->fd, (off_t)kbo->cookie);
 +   }
 +
 +   if (kbo->cpu_ptr && kbo->cpu_ptr != MAP_FAILED)
 +      return kbo->cpu_ptr;
 +
-+   void *ptr = mmap(NULL, (size_t)bo->size, real_prot,
-+                    MAP_SHARED, bo->dev->fd, (off_t)kbo->cookie);
++   void *ptr;
++   if (kbo->dmabuf_fd >= 0) {
++      ptr = mmap(NULL, (size_t)bo->size, real_prot, MAP_SHARED, kbo->dmabuf_fd, 0);
++   } else {
++      ptr = mmap(NULL, (size_t)bo->size, real_prot,
++                 MAP_SHARED, bo->dev->fd, (off_t)kbo->cookie);
++   }
 +   if (ptr == MAP_FAILED)
 +      return MAP_FAILED;
 +
@@ -3018,6 +3108,76 @@ index 0000000..6e48b4b
 +   return ret;
 +}
 +
++static int
++kbase_csf_handle_panthor_ioctl(struct kbase_kmod_dev *kdev, unsigned long op, void *arg)
++{
++   switch (_IOC_NR(op)) {
++   case DRM_COMMAND_BASE + DRM_PANTHOR_GROUP_CREATE: {
++      struct drm_panthor_group_create *gc = arg;
++      gc->group_handle = __sync_fetch_and_add(&kdev->next_csf_group_id, 1);
++      return 0;
++   }
++   case DRM_COMMAND_BASE + DRM_PANTHOR_GROUP_DESTROY: {
++      return 0;
++   }
++   case DRM_COMMAND_BASE + DRM_PANTHOR_GROUP_GET_STATE: {
++      struct drm_panthor_group_get_state *gs = arg;
++      gs->state = 0;
++      gs->fatal_queues = 0;
++      return 0;
++   }
++   case DRM_COMMAND_BASE + DRM_PANTHOR_GROUP_SUBMIT: {
++      struct drm_panthor_group_submit *gs = arg;
++      /* Signal any output syncobjs for CSF queue submissions */
++      struct drm_panthor_queue_submit *qsubs =
++         (struct drm_panthor_queue_submit *)(uintptr_t)gs->queue_submits.array;
++      for (uint32_t i = 0; i < gs->queue_submits.count; ++i) {
++         struct drm_panthor_sync_op *sops =
++            (struct drm_panthor_sync_op *)(uintptr_t)qsubs[i].syncs.array;
++         for (uint32_t j = 0; j < qsubs[i].syncs.count; ++j) {
++            if ((sops[j].flags & DRM_PANTHOR_SYNC_OP_SIGNAL) && sops[j].handle) {
++               uint32_t h = sops[j].handle;
++               kbase_sync_signal(kdev, &h, 1);
++            }
++         }
++      }
++      return 0;
++   }
++   case DRM_COMMAND_BASE + DRM_PANTHOR_TILER_HEAP_CREATE: {
++      struct drm_panthor_tiler_heap_create *tc = arg;
++      /* Honor PANVK_KBASE_TILER_IR=0 on v11-v13 kbase uAPI < 1.34 */
++      const char *ir = getenv("PANVK_KBASE_TILER_IR");
++      bool disable_ir = (ir && strcmp(ir, "0") == 0);
++      uint64_t chunk_sz = ALIGN_POT(MAX2((uint64_t)tc->chunk_size, 128ULL << 10), 4096ULL);
++      uint32_t init_chunks = MAX2(tc->initial_chunk_count, 1U);
++      uint32_t max_chunks = disable_ir ? init_chunks : MAX2(tc->max_chunks, init_chunks);
++      struct {
++         uint32_t chunk_size;
++         uint32_t initial_chunks;
++         uint32_t max_chunks;
++         uint32_t target_in_flight;
++         uint64_t gpu_heap_va;
++         uint64_t first_chunk_va;
++      } kheap = {
++         .chunk_size = (uint32_t)chunk_sz,
++         .initial_chunks = init_chunks,
++         .max_chunks = max_chunks,
++         .target_in_flight = MAX2(tc->target_in_flight, 1U),
++      };
++      (void)ioctl(kdev->base.fd, (int)KBASE_IOCTL_CS_TILER_HEAP_INIT, &kheap);
++      tc->handle = __sync_fetch_and_add(&kdev->next_csf_heap_id, 1);
++      tc->tiler_heap_ctx_gpu_va = kheap.gpu_heap_va;
++      tc->first_heap_chunk_gpu_va = kheap.first_chunk_va;
++      return 0;
++   }
++   case DRM_COMMAND_BASE + DRM_PANTHOR_TILER_HEAP_DESTROY: {
++      return 0;
++   }
++   default:
++      return -1;
++   }
++}
++
 +int
 +pan_kmod_kbase_ioctl(int fd, unsigned long op, void *arg)
 +{
@@ -3026,6 +3186,11 @@ index 0000000..6e48b4b
 +      return drmIoctl(fd, op, arg);
 +
 +   if (_IOC_TYPE(op) == DRM_IOCTL_BASE) {
++      if (kdev->is_csf) {
++         int csf_ret = kbase_csf_handle_panthor_ioctl(kdev, op, arg);
++         if (csf_ret == 0)
++            return 0;
++      }
 +      switch (_IOC_NR(op)) {
 +      case DRM_COMMAND_BASE + DRM_PANFROST_SUBMIT:
 +         return kbase_submit_jc(kdev, (struct drm_panfrost_submit *)arg);

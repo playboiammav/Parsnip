@@ -1306,6 +1306,8 @@ static void parsnip_load_env_file(void) {
         else if (strcasecmp(k, "atom_layout") == 0) target = "PARSNIP_ATOM_LAYOUT";
         else if (strcasecmp(k, "bc_force_emu") == 0) target = "PARSNIP_BC_FORCE_EMU";
         else if (strcasecmp(k, "bc_mip_priority") == 0) target = "PARSNIP_BC_MIP_PRIORITY";
+        else if (strcasecmp(k, "tiler_ir") == 0) target = "PANVK_KBASE_TILER_IR";
+        else if (strcasecmp(k, "no_crc") == 0) target = "PANVK_NO_CRC";
 
         setenv(target, v, 0);
     }
@@ -1334,7 +1336,7 @@ static void parsnip_log_session(VkPhysicalDevice phys, const InstanceData *inst)
     time_t now = time(NULL);
     const char *layout = pan_kmod_kbase_atom_layout_name ? pan_kmod_kbase_atom_layout_name() : "mtk72";
     fprintf(f,
-            "=== Parsnip v6.0-r8 Session (ts=%ld) ===\n"
+            "=== Parsnip v7.0-r9 Session (ts=%ld) ===\n"
             "  GPU:         %s (vendor=0x%04x device=0x%04x API=%u.%u.%u)\n"
             "  AtomLayout:  %s\n"
             "  Env:         BCN=%s SPOOF=%s SYNC=%s NOAFBC=%s HEAP_PCT=%s\n",

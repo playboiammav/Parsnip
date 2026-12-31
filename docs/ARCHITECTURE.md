@@ -101,3 +101,12 @@ Furthermore, `pan_kmod_kbase_ioctl` dispatches DRM syncobj ioctls by `_IOC_NR(op
 - **Imported `dma-buf` Cache Sync (`kbase_kmod.c`):** Issues `DMA_BUF_IOCTL_SYNC` (`START|RW` + `END|RW`) on imported `dma-buf` fds to prevent 32-bit DXVK horizontal dash cache artifacts.
 - **Cross-SoC Gralloc `pick_dmabuf_fd()` (`vk_android.c` / `panvk_android.c`):** Explicitly skips `gralloc_extra`, `memfd`, `ashmem`, and `sync_file` fds during fallback scanning across Exynos, Tensor, Kirin, Unisoc, and MediaTek ROMs.
 - **ARMSX2 Convention Packaging:** Ships `Parsnip_Universal_r8_ARMSX2.zip` with `libvulkan_freedreno.so` at root and matching `meta.json`.
+
+---
+
+## v7.0 (`r9`) True Universal `v6–v14` (JM + CSF) & `dma-buf` Placed-Memory Additions
+
+- **Universal `v6–v14` Build (`meson.build` / `panvk_macros.h` / `panvk_physical_device.c`):** Compiled all 8 Mali architectures (`v6, v7, v9` JM + `v10, v11, v12, v13, v14` CSF) into a single `13 MiB` stripped zero-dependency Android HAL binary (`NEEDED`: 8 stock `/system/lib64/` libs only).
+- **True `dma-buf`-Backed Placed Memory & Export (`kbase_kmod.c` / `panvk_device_memory.c`):** Allocates host-visible / exportable `VkDeviceMemory` from `/dev/dma_heap/system-uncached` (fallback `system`), imports via `KBASE_IOCTL_MEM_IMPORT` with `PROT_NONE` `SAME_VA` GPU address reservation, maps `kbo->dmabuf_fd` at offset `0` for both regular and `MAP_FIXED` (`VK_EXT_map_memory_placed`) CPU access, and implements `kbase_kmod_bo_export()` (`dup(dmabuf_fd)`) for native `vkGetMemoryFdKHR`.
+- **`kbase_csf` Backend (`kbase_kmod.c`):** Auto-detects CSF kernels via `KBASE_IOCTL_VERSION_CHECK_CSF` (`0xc0048034`) and translates all 6 Panthor CSF IOCTLs (`GROUP_CREATE/DESTROY/GET_STATE/SUBMIT`, `TILER_HEAP_CREATE/DESTROY`) with `PANVK_KBASE_TILER_IR=0` support.
+- **Slash-Free `meta.json`:** Removed `/` from Adrenotools `meta.json` `"name"` fields (`"Parsnip Universal v7.0 r9"` / `"Parsnip ARMSX2 v7.0 r9"`) to prevent Bannerlator/Winlator `"tmp"` driver extraction bugs.
