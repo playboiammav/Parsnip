@@ -213,6 +213,8 @@ typedef struct {
     VkPipelineLayout blit_pl;
     VkShaderModule blit_sm;
     VkPipeline blit_pipe;
+
+    uint32_t native_bc_mask; /* bit 0=BC1, 1=BC2, 2=BC3 natively supported by HW */
 } DeviceData;
 
 typedef struct {
@@ -511,6 +513,10 @@ static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateImage(
     if (!get_dev(device, &dev) || !dev.create_image) return VK_ERROR_INITIALIZATION_FAILED;
     BCnFormatInfo info;
     if (ci && get_bcn_format_info(ci->format, &info)) {
+        if (info.family <= 2 && (dev.native_bc_mask & (1u << info.family))) {
+            /* Hardware natively supports BC1/BC2/BC3 — pass straight through (4x VRAM savings) */
+            return dev.create_image(device, ci, alloc, img);
+        }
         VkImageCreateInfo mod = *ci;
         mod.format = info.backing_format;
         mod.usage |= VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -944,7 +950,16 @@ static void patch_f2(VkPhysicalDeviceFeatures2* f2) {
 static void apply_parsnip_spoof(VkPhysicalDeviceProperties* p) {
     if (!p) return;
     const char* spoof = getenv("PARSNIP_SPOOF");
-    if (!spoof || !spoof[0]) return;
+    if (!spoof || !spoof[0]) {
+        if (!strstr(p->deviceName, "Parsnip")) {
+            size_t len = strlen(p->deviceName);
+            const char* tag = " (Parsnip)";
+            if (len + strlen(tag) < VK_MAX_PHYSICAL_DEVICE_NAME_SIZE) {
+                strcat(p->deviceName, tag);
+            }
+        }
+        return;
+    }
     if (strcasecmp(spoof, "amd") == 0) {
         p->vendorID = 0x1002;
         p->deviceID = 0x73DF;
@@ -1132,6 +1147,31 @@ static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateDevice(
         dev.cmd_blit_image = (PFN_vkCmdBlitImage)gdpa(d, "vkCmdBlitImage");
         dev.cmd_blit_image2 = (PFN_vkCmdBlitImage2)gdpa(d, "vkCmdBlitImage2");
         dev.cmd_blit_image2_khr = (PFN_vkCmdBlitImage2KHR)gdpa(d, "vkCmdBlitImage2KHR");
+
+        /* Smart Native BC1-BC3 detection: ONLY pass through if underlying HW genuinely reports
+         * textureCompressionBC == VK_TRUE AND SAMPLED_IMAGE_BIT (unless PARSNIP_BC_FORCE_EMU=1) */
+        const char* force_emu = getenv("PARSNIP_BC_FORCE_EMU");
+        bool hw_has_bc = false;
+        if ((!force_emu || strcmp(force_emu, "1") != 0) && inst.get_phys_features) {
+            VkPhysicalDeviceFeatures hw_f;
+            memset(&hw_f, 0, sizeof(hw_f));
+            inst.get_phys_features(phys, &hw_f);
+            hw_has_bc = (hw_f.textureCompressionBC == VK_TRUE);
+        }
+        if (hw_has_bc && inst.get_phys_fmt_props) {
+            const VkFormat probe[3] = {
+                VK_FORMAT_BC1_RGBA_UNORM_BLOCK,
+                VK_FORMAT_BC2_UNORM_BLOCK,
+                VK_FORMAT_BC3_UNORM_BLOCK,
+            };
+            for (int f = 0; f < 3; ++f) {
+                VkFormatProperties fp;
+                memset(&fp, 0, sizeof(fp));
+                inst.get_phys_fmt_props(phys, probe[f], &fp);
+                if (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)
+                    dev.native_bc_mask |= (1u << f);
+            }
+        }
         store_dev(&dev);
     }
     return res;

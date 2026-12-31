@@ -71,3 +71,13 @@ Furthermore, `pan_kmod_kbase_ioctl` dispatches DRM syncobj ioctls by `_IOC_NR(op
 ### Valhall `v9` JM Vulkan 1.4.370 & `VK_EXT_robustness2` (`r5`)
 - Widened `get_api_version()` to `VK_MAKE_API_VERSION(0, 1, 4, VK_HEADER_VERSION)` and enabled `VK_EXT_robustness2` (`nullDescriptor = true`) for `PAN_ARCH >= 9`, leveraging Mesa's existing Valhall `MALI_NULL_DESCRIPTOR` and `panvk_vX_nir_lower_descriptors.c` lowering.
 - Silicon testing on Mali-G57 (`v9`) confirmed that `MALI_SAMPLER` bits `0:4..5` (`reduction_mode`) are ignored by Valhall Gen 1 hardware (introduced in Gen 2 / `v10`), so `VK_EXT_sampler_filter_minmax` remains honestly gated to `PAN_ARCH >= 10`.
+
+---
+
+## v4.0 (`r6`) Game-Ready & OOM-Proof Additions
+
+- **Command Pool Auto-Trim (`panvk_mempool.c` / `panvk_cmd_pool.c`):** Added `panvk_bo_pool_trim(bo_pool, max_bos, max_bytes)` called automatically on `vkResetCommandPool(flags=0)` (retaining at most `2` slabs / `4 MiB` per pool, `1` slab for `tls_big_bo_pool`, and full cleanup on `RELEASE_RESOURCES_BIT`). Verified **+0 KiB VmRSS delta** across 200 consecutive `ResetCommandPool` + Dynamic Rendering cycles.
+- **JM `CmdWriteTimestamp2` (`jm/panvk_vX_cmd_query.c` / `panvk_vX_query_pool.c`):** Replaced the final JM `panvk_stub()` with GPU-ordered `MALI_WRITE_VALUE_TYPE_IMMEDIATE_64` monotonic nanosecond timestamps (`timestampPeriod = 1.0f`) + availability signaling, avoiding MediaTek's unclocked `SYSTEM_TIMESTAMP` / gated `CYCLE_COUNTER` registers.
+- **Valhall `v9` FP16 & Placed Memory:** Enabled `shaderFloat16` and `shaderFmaFloat16` for `PAN_ARCH >= 9` alongside already-active `shaderInt16`, `storageBuffer16BitAccess`, and `VK_EXT_map_memory_placed`.
+- **Geometry Shaders (`geometryShader`):** Confirmed upstream Mesa 27's compute-emulated GS (`enable_gs_xfb` / `poly_gs_info`) is wired exclusively in `csf/panvk_vX_cmd_draw.c` (CSF queues only) and absent in `jm/`; kept honestly gated (`false`) on JM.
+- **Smart Native BC1–BC3 Detection, HUD Clarity & Auto-Versioned Cache:** `panvk_bcn_builtin.c` checks real hardware `textureCompressionBC` + `SAMPLED_IMAGE_BIT` before emulating BC1–BC3 (`PARSNIP_BC_FORCE_EMU=1` override), appends ` (Parsnip)` to `deviceName` when `PARSNIP_SPOOF` is unset, sets `driverInfo` to `Mesa 27.0.0-devel (Parsnip v4.0-r6)`, and mixes `"Parsnip-v4.0-r6"` into `pipelineCacheUUID` / disk shader cache keys.

@@ -12,10 +12,10 @@
 </p>
 
 > [!IMPORTANT]
-> **Parsnip v3.0 (`r5`)** is a standalone, zero-root, open-source **Mesa 27 PanVK Vulkan 1.4.370** driver that runs directly on stock Android `/dev/mali0` (`mali_kbase` v11.0) kernels — bringing **Turnip-style custom Vulkan drivers** to ARM Mali Bifrost & Valhall JM devices with **built-in on-GPU BC1–BC7 decompression**, **true async job pipelining**, and **zero Termux/external runtime dependencies**.
+> **Parsnip v4.0 (`r6`)** is a standalone, zero-root, OOM-proof, open-source **Mesa 27 PanVK Vulkan 1.4.370** driver that runs directly on stock Android `/dev/mali0` (`mali_kbase` v11.0) kernels — bringing **Turnip-style custom Vulkan drivers** to ARM Mali Bifrost & Valhall JM devices with **Command Pool Auto-Trim (`+0 KiB` VmRSS)**, **Smart Native BC1–BC3 + GPU BC1–BC7**, **FP16 ALU**, **`CmdWriteTimestamp2`**, **true async job pipelining**, and **zero Termux/external runtime dependencies**.
 
 > [!TIP]
-> **Quick Install:** Download [`Parsnip_Universal_r5.zip`](release/Parsnip_Universal_r5.zip) from the [v3.0-r5 Release](https://github.com/playboiammav/Parsnip/releases/tag/v3.0-r5) and load it directly in any **Adrenotools-compatible** Android emulator (Winlator, Dolphin, Switch emulators, etc.). No root, no kernel patches, and no separate Vulkan layer required.
+> **Quick Install:** Download [`Parsnip_Universal_r6.zip`](release/Parsnip_Universal_r6.zip) from the [v4.0-r6 Release](https://github.com/playboiammav/Parsnip/releases/tag/v4.0-r6) and load it directly in any **Adrenotools-compatible** Android emulator (Winlator, Dolphin, Switch emulators, etc.). No root, no kernel patches, and no separate Vulkan layer required.
 
 ---
 
@@ -29,17 +29,18 @@ Adreno devices on Android have long enjoyed **Mesa Turnip** running directly ove
 
 ## Feature Comparison Matrix
 
-| Capability | Stock Arm `libGLES_mali.so` | Upstream Mesa PanVK (DRM) | **Parsnip v3.0 (`r5`)** |
+| Capability | Stock Arm `libGLES_mali.so` | Upstream Mesa PanVK (DRM) | **Parsnip v4.0 (`r6`)** |
 | :--- | :---: | :---: | :---: |
 | **Runs on Stock Android `/dev/mali0`** | Yes | No (needs Linux DRM) | **Yes (`mali_kbase 11.0`, Zero Root)** |
-| **Vulkan API Version (Mali-G57 `v9`)** | `1.1` / `1.3` (vendor-locked) | `v9` JM unsupported | **`1.4.370`** |
+| **Vulkan API Version (Mali-G57 `v9`)** | `1.1` / `1.3` (vendor-locked) | `v9` JM unsupported | **`1.4.370` + `shaderFloat16` + `CmdWriteTimestamp2`** |
 | **Architectures in One Binary** | Device-specific | `v6`/`v7` + `v10+` | **Universal `v6` + `v7` + `v9` JM** |
+| **OOM Protection (Command Pool Trim)** | Vendor-managed | Unbounded slab retention | **Yes (Auto-Trim `<= 2 slabs / 4 MiB`, `+0 KiB` delta)** |
 | **Android `HMI` HAL & `AHardwareBuffer`** | Yes | Partial (no MTK fix) | **Yes (MediaTek `fd[1]` + `-1` fence fix)** |
-| **Built-In GPU BC1–BC7 + Copy/Blit** | No (`textureCompressionBC=0`) | No | **Yes (All 16 BCn + SRGB + Compute Blit)** |
+| **Smart BC1–BC3 + GPU BC1–BC7 + Blit** | No (`textureCompressionBC=0`) | No | **Yes (HW pass-through + 16 BCn + SRGB + Compute Blit)** |
 | **`VK_EXT_robustness2` (`nullDescriptor`)** | Driver-dependent | `v10+` only | **Yes (Hardware verified on `v9`)** |
 | **GPU `DrawIndirect` / `DrawIndexedIndirect`** | Yes | `v6`/`v7` & `v10+` | **Yes (`panlib_v9` OpenCL precomp)** |
 | **True Async Job Pipelining** | Yes | DRM scheduler | **Yes (Background reader thread, 255 atoms)** |
-| **Disk Shader Cache & GPU Spoofing** | No spoofing | Yes (needs `libzstd`) | **Yes (`/system/lib64/libz.so` + `PARSNIP_SPOOF`)** |
+| **Auto-Versioned Cache & HUD Identity** | No spoofing | Generic name | **`(Parsnip)` HUD + `Parsnip-v4.0-r6` UUID + `PARSNIP_SPOOF`** |
 | **Runtime Dependencies (`NEEDED`)** | Proprietary vendor blobs | `libdrm.so`, `libc++_shared.so` | **100% Stock Android `/system/lib64/` only** |
 
 ---
@@ -89,11 +90,12 @@ All tests executed **unprivileged** (`uid=10358`, `env -i PATH=/system/bin:/vend
 
 | Verification Suite | Scope | Result | Measured Output |
 | :--- | :--- | :---: | :--- |
+| **`test_panvk_r6_gameready`** | HUD, UUID, FP16, `CmdWriteTimestamp2`, RTT Coherency, 200× OOM Trim | **PASS** | `TS2 delta=57000 ns` • RTT `512/3584/0` • **200× OOM `+0 KiB`** |
 | **`test_panvk_r5_vk14`** | `apiVersion`, `VK_EXT_robustness2`, `nullDescriptor` GPU read | **PASS** | `API 1.4.370` • `ssbo=0 tex=(0.0,0.0,0.0)` • `0` faults |
-| **`test_panvk_r3_allinone`** | Built-in GPU BC1, BC3, BC5, BC6H HDR, BC7 (M6 & M7) | **PASS** | `failures=0` (bit-exact across all formats) |
+| **`test_panvk_r3_allinone`** | Smart Native BC1–BC3 + GPU BC1, BC3, BC5, BC6H HDR, BC7 (M6 & M7) | **PASS** | `failures=0` (bit-exact across all formats) |
 | **`test_panvk_r4_features`** | `PARSNIP_SPOOF=amd`, BCn `CopyImage`, BCn `BlitImage` | **PASS** | `0x1002:0x73df` • Copy `(255,0,0,255)` • Blit `(0,0,255,255)` |
-| **`test_panvk_r2_stress` (Sync)** | `DrawIndirect`, `DrawIndexedIndirect`, `DispatchIndirect`, 100-frame AHB | **PASS** | **`4,020.4 FPS`** (`0.249 ms/f`) • `VmRSS +0 KiB` • `4096/4096` |
-| **`test_panvk_r2_stress` (Async)** | Pipelined non-blocking submit + background event reader, 100-frame AHB | **PASS** | `1,761.3 FPS` (`0.568 ms/f` micro-bench) • `VmRSS +4 KiB` • `0` faults |
+| **`test_panvk_r2_stress` (Sync)** | `DrawIndirect`, `DrawIndexedIndirect`, `DispatchIndirect`, 100-frame AHB | **PASS** | **`3,114.5 FPS`** (peak `4,020.4 FPS`) • **`VmRSS +0 KiB`** • `4096/4096` |
+| **`test_panvk_r2_stress` (Async)** | Pipelined non-blocking submit + background event reader, 100-frame AHB | **PASS** | **`1,989.5 FPS`** (`0.503 ms/f`) • **`VmRSS +0 KiB`** • `0` faults |
 | **ELF `readelf -d` Audit** | `NEEDED`, `SONAME`, `RPATH`/`RUNPATH` | **PASS** | `8.1 MiB` stripped • **8 stock Android libs only** • empty `RPATH` |
 
 ---
@@ -101,9 +103,9 @@ All tests executed **unprivileged** (`uid=10358`, `env -i PATH=/system/bin:/vend
 ## Installation & Runtime Configuration
 
 ### 1. Adrenotools Custom Driver (Recommended)
-1. Download [`Parsnip_Universal_r5.zip`](release/Parsnip_Universal_r5.zip).
+1. Download [`Parsnip_Universal_r6.zip`](release/Parsnip_Universal_r6.zip).
 2. Import the `.zip` in your emulator's **GPU Driver Manager** (Winlator / Dolphin / Switch emulators supporting Adrenotools `meta.json`).
-3. Launch your game — `BC1–BC7`, `Vulkan 1.4.370`, `nullDescriptor`, and Async `kbase` are active automatically.
+3. Launch your game — Winlator/DXVK HUD will display **`Mali-G57 MC2 (Parsnip)`** (`Mesa 27.0.0-devel (Parsnip v4.0-r6)`), with `Vulkan 1.4.370`, `BC1–BC7`, `FP16`, `CmdWriteTimestamp2`, and Command Pool Auto-Trim active automatically.
 
 ### 2. Standalone Vulkan Layer (for Stock Arm `libGLES_mali.so`)
 If you want GPU BC1–BC7 decompression + `VK_EXT_multi_draw` on top of the stock proprietary Mali driver, use [`release/libVkLayer_mali_compat.so`](release/libVkLayer_mali_compat.so) + [`release/VkLayer_mali_compat.json`](release/VkLayer_mali_compat.json) alongside [`release/mali_dfc_best.config`](release/mali_dfc_best.config).
@@ -113,6 +115,7 @@ If you want GPU BC1–BC7 decompression + `VK_EXT_multi_draw` on top of the stoc
 | Variable | Default | Description |
 | :--- | :---: | :--- |
 | `PANVK_BCN` | `1` | Enable (`1`) or disable (`0`) built-in GPU BC1–BC7 decompression, `CopyImage`/`BlitImage`, and `VK_EXT_multi_draw`. |
+| `PARSNIP_BC_FORCE_EMU` | `0` | Force GPU compute BC1–BC3 emulation even on hardware reporting native `textureCompressionBC` (`1` = force emulate). |
 | `PARSNIP_BC_MIP_PRIORITY` | `1` | Process multi-region `vkCmdCopyBufferToImage` uploads from highest `mipLevel` downward (`1` = on, `0` = off). |
 | `PARSNIP_SPOOF` | *(unset)* | Spoof GPU identity for games that blacklist Mali: `amd` (RX 6700 XT), `nvidia` (RTX 3070), or `adreno` (Adreno 740). |
 | `PARSNIP_SYNC_SUBMIT` | `0` | Force synchronous `poll+read` inside `DRM_IOCTL_PANFROST_SUBMIT` (`1`) for debugging or ultra-low-latency micro-benches. |
@@ -126,7 +129,7 @@ If you want GPU BC1–BC7 decompression + `VK_EXT_multi_draw` on top of the stoc
 ```bash
 # 1. Clone Mesa 27.0.0-devel and apply the unified Parsnip r5 patch
 git clone --depth 1 https://gitlab.freedesktop.org/mesa/mesa.git
-cd mesa && git apply ../patches/mesa_panvk_kbase_universal_r5.patch
+cd mesa && git apply ../patches/mesa_panvk_kbase_universal_r6.patch
 
 # 2. Build universal v6/v7/v9 Android HAL + link standalone zero-dep binary
 bash ../patches/build_panvk_android.sh

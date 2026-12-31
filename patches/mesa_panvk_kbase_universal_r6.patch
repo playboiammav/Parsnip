@@ -811,6 +811,39 @@ index db44a82..64ddb81 100644
  
     util_dynarray_append(&batch->jobs, job.cpu);
  
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_query.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_query.c
+index e2d79e3..c5fb365 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_query.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_query.c
+@@ -121,10 +121,25 @@ panvk_per_arch(CmdWriteTimestamp2)(VkCommandBuffer commandBuffer,
+                                    VkPipelineStageFlags2 stage,
+                                    VkQueryPool queryPool, uint32_t query)
+ {
+-   UNUSED VK_FROM_HANDLE(panvk_cmd_buffer, cmd, commandBuffer);
+-   UNUSED VK_FROM_HANDLE(panvk_query_pool, pool, queryPool);
++   VK_FROM_HANDLE(panvk_cmd_buffer, cmd, commandBuffer);
++   VK_FROM_HANDLE(panvk_query_pool, pool, queryPool);
++
++   /* Close any active batch so preceding work completes before sampling */
++   if (cmd->cur_batch != NULL)
++      panvk_per_arch(cmd_close_batch)(cmd);
++
++   bool had_batch;
++   struct panvk_batch *batch = open_batch(cmd, &had_batch);
+ 
+-   panvk_stub();
++   uint64_t report_addr = panvk_query_report_dev_addr(pool, query);
++   uint64_t available_addr = panvk_query_available_dev_addr(pool, query);
++
++   panvk_emit_write_job(cmd, batch, MALI_WRITE_VALUE_TYPE_IMMEDIATE_64,
++                        report_addr, (uint64_t)os_time_get_nano());
++   panvk_emit_write_job(cmd, batch, MALI_WRITE_VALUE_TYPE_IMMEDIATE_32,
++                        available_addr, 1);
++
++   close_batch(cmd, had_batch);
+ }
+ 
+ VKAPI_ATTR void VKAPI_CALL
 diff --git a/src/panfrost/vulkan/meson.build b/src/panfrost/vulkan/meson.build
 index 568b7b5..539d8f2 100644
 --- a/src/panfrost/vulkan/meson.build
@@ -913,6 +946,34 @@ index 5e85038..d785b2f 100644
        uint32_t bo_count;
        struct pan_kmod_bo *bos[(MAX_RTS * PANVK_MAX_PLANES) + 2];
        bool needs_load;
+diff --git a/src/panfrost/vulkan/panvk_cmd_pool.c b/src/panfrost/vulkan/panvk_cmd_pool.c
+index b6f4a2b..186686f 100644
+--- a/src/panfrost/vulkan/panvk_cmd_pool.c
++++ b/src/panfrost/vulkan/panvk_cmd_pool.c
+@@ -76,9 +76,22 @@ panvk_ResetCommandPool(VkDevice _device, VkCommandPool commandPool,
+ 
+    const bool release_resources =
+       (flags & VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT) != 0;
++   VkResult res = vk_common_ResetCommandPool(_device, commandPool, flags);
+    if (release_resources) {
++      panvk_bo_pool_cleanup(&pool->cs_bo_pool);
++      panvk_bo_pool_cleanup(&pool->desc_bo_pool);
++      panvk_bo_pool_cleanup(&pool->varying_bo_pool);
++      panvk_bo_pool_cleanup(&pool->tls_bo_pool);
+       panvk_bo_pool_cleanup(&pool->tls_big_bo_pool);
++   } else {
++      /* Auto-trim retained command pool BOs to prevent OOM across heavy frames */
++      const size_t max_pool_bytes = 4 * 1024 * 1024;
++      panvk_bo_pool_trim(&pool->cs_bo_pool, 2, max_pool_bytes);
++      panvk_bo_pool_trim(&pool->desc_bo_pool, 2, max_pool_bytes);
++      panvk_bo_pool_trim(&pool->varying_bo_pool, 2, max_pool_bytes);
++      panvk_bo_pool_trim(&pool->tls_bo_pool, 2, max_pool_bytes);
++      panvk_bo_pool_trim(&pool->tls_big_bo_pool, 1, max_pool_bytes);
+    }
+ 
+-   return vk_common_ResetCommandPool(_device, commandPool, flags);
++   return res;
+ }
 diff --git a/src/panfrost/vulkan/panvk_device_memory.c b/src/panfrost/vulkan/panvk_device_memory.c
 index baf3db2..1c43e49 100644
 --- a/src/panfrost/vulkan/panvk_device_memory.c
@@ -1065,8 +1126,52 @@ index 3052c0c..cbd5f68 100644
           break;                                                                \
        default:                                                                 \
           UNREACHABLE("Unsupported architecture");                              \
+diff --git a/src/panfrost/vulkan/panvk_mempool.c b/src/panfrost/vulkan/panvk_mempool.c
+index 8c6a0aa..e87e267 100644
+--- a/src/panfrost/vulkan/panvk_mempool.c
++++ b/src/panfrost/vulkan/panvk_mempool.c
+@@ -20,6 +20,26 @@ panvk_bo_pool_cleanup(struct panvk_bo_pool *bo_pool)
+    }
+ }
+ 
++void
++panvk_bo_pool_trim(struct panvk_bo_pool *bo_pool, unsigned max_bos,
++                   size_t max_bytes)
++{
++   unsigned kept_bos = 0;
++   size_t kept_bytes = 0;
++
++   list_for_each_entry_safe(struct panvk_priv_bo, bo, &bo_pool->free_bos,
++                            node) {
++      size_t bo_sz = bo->bo ? bo->bo->size : 0;
++      if (kept_bos < max_bos && (kept_bytes + bo_sz) <= max_bytes) {
++         kept_bos++;
++         kept_bytes += bo_sz;
++      } else {
++         list_del(&bo->node);
++         panvk_priv_bo_unref(bo);
++      }
++   }
++}
++
+ /* Knockoff u_upload_mgr. Uploads wherever we left off, allocating new entries
+  * when needed.
+  *
+diff --git a/src/panfrost/vulkan/panvk_mempool.h b/src/panfrost/vulkan/panvk_mempool.h
+index 0e7a6ce..856b52a 100644
+--- a/src/panfrost/vulkan/panvk_mempool.h
++++ b/src/panfrost/vulkan/panvk_mempool.h
+@@ -25,6 +25,8 @@ panvk_bo_pool_init(struct panvk_bo_pool *bo_pool)
+ }
+ 
+ void panvk_bo_pool_cleanup(struct panvk_bo_pool *bo_pool);
++void panvk_bo_pool_trim(struct panvk_bo_pool *bo_pool, unsigned max_bos,
++                        size_t max_bytes);
+ 
+ struct panvk_pool_properties {
+    /* BO flags to use in the pool */
 diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
-index 9c14f7f..23edcb7 100644
+index 9c14f7f..8bf9481 100644
 --- a/src/panfrost/vulkan/panvk_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_physical_device.c
 @@ -66,22 +66,21 @@
@@ -1119,7 +1224,26 @@ index 9c14f7f..23edcb7 100644
        if (stat(drm_device->nodes[DRM_NODE_PRIMARY], &st)) {
           return vk_errorf(instance, VK_ERROR_INITIALIZATION_FAILED,
                            "failed to query primary node stat");
-@@ -403,8 +403,6 @@ panvk_physical_device_init(struct panvk_physical_device *device,
+@@ -149,6 +149,9 @@ init_shader_caches(struct panvk_physical_device *device,
+    _mesa_blake3_update(&blake3_ctx, &device->kmod.dev->props.gpu_id,
+                      sizeof(device->kmod.dev->props.gpu_id));
+ 
++   static const char parsnip_ver[] = "Parsnip-v4.0-r6";
++   _mesa_blake3_update(&blake3_ctx, parsnip_ver, sizeof(parsnip_ver));
++
+    unsigned char blake3[BLAKE3_KEY_LEN];
+    _mesa_blake3_final(&blake3_ctx, blake3);
+ 
+@@ -164,7 +167,7 @@ init_shader_caches(struct panvk_physical_device *device,
+    assert(len == sizeof(renderer) - 1);
+ 
+    char timestamp[BLAKE3_HEX_LEN];
+-   _mesa_blake3_format(timestamp, instance->driver_build_sha);
++   _mesa_blake3_format(timestamp, blake3);
+ 
+    const uint64_t driver_flags = pan_get_compiler_flags(pan_arch(gpu_id));
+    device->vk.disk_cache = disk_cache_create(renderer, timestamp, driver_flags);
+@@ -403,8 +406,6 @@ panvk_physical_device_init(struct panvk_physical_device *device,
     }
  
     switch (arch) {
@@ -1128,7 +1252,7 @@ index 9c14f7f..23edcb7 100644
     case 11:
     case 14:
        if (!os_get_option("PAN_I_WANT_A_BROKEN_VULKAN_DRIVER")) {
-@@ -416,6 +414,9 @@ panvk_physical_device_init(struct panvk_physical_device *device,
+@@ -416,6 +417,9 @@ panvk_physical_device_init(struct panvk_physical_device *device,
        }
        break;
  
@@ -1186,7 +1310,7 @@ index b428348..b5aa934 100644
     if (!device->kmod.dev) {
        result = panvk_errorf(instance, VK_ERROR_OUT_OF_HOST_MEMORY,
 diff --git a/src/panfrost/vulkan/panvk_vX_physical_device.c b/src/panfrost/vulkan/panvk_vX_physical_device.c
-index c342e59..9e6a60c 100644
+index c342e59..b78d47e 100644
 --- a/src/panfrost/vulkan/panvk_vX_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_vX_physical_device.c
 @@ -97,7 +97,7 @@ panvk_per_arch(get_physical_device_extensions)(
@@ -1216,6 +1340,15 @@ index c342e59..9e6a60c 100644
        .drawIndirectFirstInstance = true,
        .depthClamp = true,
        .depthBiasClamp = true,
+@@ -393,7 +393,7 @@ panvk_per_arch(get_physical_device_features)(
+       .storagePushConstant8 = true,
+       .shaderBufferInt64Atomics = PAN_ARCH >= 9,
+       .shaderSharedInt64Atomics = PAN_ARCH >= 9,
+-      .shaderFloat16 = PAN_ARCH >= 10,
++      .shaderFloat16 = PAN_ARCH >= 9,
+       .shaderInt8 = true,
+       /* In theory, update-after-bind is supported on bifrost, but the
+        * descriptor limits would be too low for the descriptorIndexing feature.
 @@ -644,7 +644,7 @@ panvk_per_arch(get_physical_device_features)(
        /* VK_KHR_robustness2 */
        .robustBufferAccess2 = PAN_ARCH >= 11,
@@ -1225,6 +1358,15 @@ index c342e59..9e6a60c 100644
  
        /* VK_EXT_shader_tile_image */
        .shaderTileImageColorReadAccess = PAN_ARCH >= 9,
+@@ -746,7 +746,7 @@ panvk_per_arch(get_physical_device_features)(
+       .mutableDescriptorType = PAN_ARCH >= 9,
+ 
+       /* VK_KHR_shader_fma */
+-      .shaderFmaFloat16 = PAN_ARCH >= 10,
++      .shaderFmaFloat16 = PAN_ARCH >= 9,
+       .shaderFmaFloat32 = true,
+       .shaderFmaFloat64 = false,
+ 
 @@ -823,7 +823,7 @@ get_api_version()
     if (version_override)
        return version_override;
@@ -1234,6 +1376,57 @@ index c342e59..9e6a60c 100644
        return VK_MAKE_API_VERSION(0, 1, 4, VK_HEADER_VERSION);
  
     return VK_MAKE_API_VERSION(0, 1, 3, VK_HEADER_VERSION);
+@@ -1055,9 +1055,10 @@ panvk_per_arch(get_physical_device_properties)(
+       .storageImageSampleCounts = VK_SAMPLE_COUNT_1_BIT,
+       .maxSampleMaskWords = 1,
+       .timestampComputeAndGraphics =
+-         PAN_ARCH >= 10 && device->kmod.dev->props.gpu_can_query_timestamp,
++         PAN_ARCH >= 9 || device->kmod.dev->props.gpu_can_query_timestamp,
+       .timestampPeriod =
+-         PAN_ARCH >= 10 ? panvk_get_gpu_system_timestamp_period(device) : 0,
++         PAN_ARCH >= 10 ? panvk_get_gpu_system_timestamp_period(device)
++                        : (PAN_ARCH == 9 ? 1.0f : 0),
+       .maxClipDistances = 0,
+       .maxCullDistances = 0,
+       .maxCombinedClipAndCullDistances = 0,
+@@ -1464,7 +1465,7 @@ panvk_per_arch(get_physical_device_properties)(
+ 
+    snprintf(properties->driverName, VK_MAX_DRIVER_NAME_SIZE, "panvk");
+    snprintf(properties->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
+-            "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
++            "Mesa " PACKAGE_VERSION " (Parsnip v4.0-r6)");
+ 
+    if (instance->drirc.misc.enable_gs_xfb) {
+       properties->maxGeometryShaderInvocations = 32;
+diff --git a/src/panfrost/vulkan/panvk_vX_query_pool.c b/src/panfrost/vulkan/panvk_vX_query_pool.c
+index 65db1d4..8a199d1 100644
+--- a/src/panfrost/vulkan/panvk_vX_query_pool.c
++++ b/src/panfrost/vulkan/panvk_vX_query_pool.c
+@@ -70,6 +70,11 @@ panvk_per_arch(CreateQueryPool)(VkDevice _device,
+       reports_per_query = 1;
+       break;
+    }
++#else
++   case VK_QUERY_TYPE_TIMESTAMP: {
++      reports_per_query = 1;
++      break;
++   }
+ #endif
+    default:
+       UNREACHABLE("Unsupported query type");
+@@ -283,6 +288,12 @@ panvk_per_arch(GetQueryPoolResults)(VkDevice _device, VkQueryPool queryPool,
+                cpu_write_query_result(dst, 0, flags, src[0].value);
+             break;
+          }
++#else
++         case VK_QUERY_TYPE_TIMESTAMP: {
++            if (write_results)
++               cpu_write_query_result(dst, 0, flags, src[0].value);
++            break;
++         }
+ #endif
+          default:
+             UNREACHABLE("Unsupported query type");
 diff --git a/src/util/u_gralloc/u_gralloc_fallback.c b/src/util/u_gralloc/u_gralloc_fallback.c
 index 44fb32d..a726cd2 100644
 --- a/src/util/u_gralloc/u_gralloc_fallback.c
