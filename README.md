@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="PanDroid Banner" width="100%"/>
+  <img src="assets/banner.svg" alt="Parsnip Banner" width="100%"/>
 </p>
 
 <p align="center">
@@ -15,13 +15,13 @@
 
 ## Why This Exists
 
-Qualcomm Adreno devices on Android have long benefited from **Mesa Turnip over KGSL**, giving emulators and translation layers a modern, open-source Vulkan driver without touching the stock kernel. **ARM Mali devices had no equivalent** — upstream Mesa PanVK only targets the mainline Linux DRM `panfrost`/`panthor` kernel drivers, leaving millions of stock Android Mali phones locked to Arm's closed-source `libGLES_mali.so` (which lacks `textureCompressionBC`, `VK_EXT_multi_draw`, and open compiler control). **PanDroid bridges that gap**: it runs Mesa 27 PanVK directly on stock Android `/dev/mali0` (`mali_kbase 11.0`) as a zero-root, zero-dependency Adrenotools driver with built-in GPU BC1–BC7 decompression.
+Qualcomm Adreno devices on Android have long benefited from **Mesa Turnip over KGSL**, giving emulators and translation layers a modern, open-source Vulkan driver without touching the stock kernel. **ARM Mali devices had no equivalent** — upstream Mesa PanVK only targets the mainline Linux DRM `panfrost`/`panthor` kernel drivers, leaving millions of stock Android Mali phones locked to Arm's closed-source `libGLES_mali.so` (which lacks `textureCompressionBC`, `VK_EXT_multi_draw`, and open compiler control). **Parsnip bridges that gap**: it runs Mesa 27 PanVK directly on stock Android `/dev/mali0` (`mali_kbase 11.0`) as a zero-root, zero-dependency Adrenotools driver with built-in GPU BC1–BC7 decompression.
 
 ---
 
 ## Driver Comparison Matrix
 
-| Capability | Arm Proprietary Blob (`libGLES_mali.so`) | Upstream Mesa PanVK (Linux DRM) | **PanDroid Universal (`r3`)** |
+| Capability | Arm Proprietary Blob (`libGLES_mali.so`) | Upstream Mesa PanVK (Linux DRM) | **Parsnip Universal (`r3`)** |
 |---|---|---|---|
 | **Kernel Requirement** | Stock Android `/dev/mali0` (`kbase`) | Mainline Linux `panfrost`/`panthor` DRM | **Stock Android `/dev/mali0` (`kbase 11.0`)** |
 | **Root / `/vendor` Modification** | Pre-installed | Custom kernel required | **None (unprivileged `0666` `/dev/mali0`)** |
@@ -38,7 +38,7 @@ Qualcomm Adreno devices on Android have long benefited from **Mesa Turnip over K
 ## Architecture
 
 <p align="center">
-  <img src="assets/architecture.svg" alt="PanDroid Architecture" width="100%"/>
+  <img src="assets/architecture.svg" alt="Parsnip Architecture" width="100%"/>
 </p>
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the complete `mali_kbase` v11.0 ioctl specification, descriptor layouts, and Android WSI `sync_fd` audit.
@@ -142,7 +142,7 @@ export MALI_DEBUG_CONFIG=/path/to/release/mali_dfc_best.config
 ## Repository Layout
 
 ```text
-PanDroid/
+Parsnip/
 ├── assets/                   # Custom SVG hero banner & architecture diagram
 ├── baremetal/                # Standalone /dev/mali0 kbase v11.0 C11 clients
 ├── docs/                     # Deep-dive technical architecture & ioctl docs
