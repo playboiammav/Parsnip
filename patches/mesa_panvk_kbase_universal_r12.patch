@@ -1240,7 +1240,7 @@ index 0e7a6ce..856b52a 100644
  struct panvk_pool_properties {
     /* BO flags to use in the pool */
 diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
-index 9c14f7f..0127838 100644
+index 9c14f7f..801cd48 100644
 --- a/src/panfrost/vulkan/panvk_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_physical_device.c
 @@ -31,6 +31,9 @@
@@ -1304,7 +1304,7 @@ index 9c14f7f..0127838 100644
     _mesa_blake3_update(&blake3_ctx, &device->kmod.dev->props.gpu_id,
                       sizeof(device->kmod.dev->props.gpu_id));
  
-+   static const char parsnip_ver[] = "Parsnip-v9.0-r11";
++   static const char parsnip_ver[] = "Parsnip-v10.0-r12";
 +   _mesa_blake3_update(&blake3_ctx, parsnip_ver, sizeof(parsnip_ver));
 +
     unsigned char blake3[BLAKE3_KEY_LEN];
@@ -1487,7 +1487,7 @@ index b428348..b5aa934 100644
     if (!device->kmod.dev) {
        result = panvk_errorf(instance, VK_ERROR_OUT_OF_HOST_MEMORY,
 diff --git a/src/panfrost/vulkan/panvk_vX_physical_device.c b/src/panfrost/vulkan/panvk_vX_physical_device.c
-index c342e59..84805da 100644
+index c342e59..f6a79af 100644
 --- a/src/panfrost/vulkan/panvk_vX_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_vX_physical_device.c
 @@ -50,7 +50,10 @@ panvk_per_arch(get_physical_device_extensions)(
@@ -1548,11 +1548,15 @@ index c342e59..84805da 100644
        .cooperativeMatrixRobustBufferAccess = false,
  
        /* VK_KHR_maintenance7 */
-@@ -644,7 +648,7 @@ panvk_per_arch(get_physical_device_features)(
+@@ -642,9 +646,9 @@ panvk_per_arch(get_physical_device_features)(
+       .pipelineExecutableInfo = true,
+ 
        /* VK_KHR_robustness2 */
-       .robustBufferAccess2 = PAN_ARCH >= 11,
-       .robustImageAccess2 = false,
+-      .robustBufferAccess2 = PAN_ARCH >= 11,
+-      .robustImageAccess2 = false,
 -      .nullDescriptor = PAN_ARCH >= 10,
++      .robustBufferAccess2 = PAN_ARCH >= 9,
++      .robustImageAccess2 = PAN_ARCH >= 9,
 +      .nullDescriptor = PAN_ARCH >= 9,
  
        /* VK_EXT_shader_tile_image */
@@ -1593,7 +1597,7 @@ index c342e59..84805da 100644
     snprintf(properties->driverName, VK_MAX_DRIVER_NAME_SIZE, "panvk");
     snprintf(properties->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
 -            "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
-+            "Mesa " PACKAGE_VERSION " (Parsnip v9.0-r11)");
++            "Mesa " PACKAGE_VERSION " (Parsnip v10.0-r12)");
  
     if (instance->drirc.misc.enable_gs_xfb) {
        properties->maxGeometryShaderInvocations = 32;
@@ -1786,10 +1790,10 @@ index 7148e09..8689be3 100644
  		# That may cause symbol collision, so explicitly demote everything.
 diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
 new file mode 100644
-index 0000000..040ec7d
+index 0000000..d220ca3
 --- /dev/null
 +++ b/src/panfrost/lib/kmod/kbase_kmod.c
-@@ -0,0 +1,1668 @@
+@@ -0,0 +1,1764 @@
 +/*
 + * SPDX-License-Identifier: MIT
 + * Copyright (c) 2026 Ammar Ashraf (playboiammav)
@@ -2633,6 +2637,74 @@ index 0000000..040ec7d
 +   };
 +}
 +
++/* MangoHud-compatible driver-side GPU load & VRAM telemetry */
++static volatile uint64_t g_kbase_vram_bytes = 0;
++static volatile uint64_t g_kbase_submits = 0;
++static volatile uint64_t g_kbase_busy_ns = 0;
++static volatile uint64_t g_kbase_last_hud_ns = 0;
++static volatile uint64_t g_kbase_last_submits = 0;
++static volatile uint64_t g_kbase_last_busy_ns = 0;
++
++static void
++kbase_write_hud_stats_maybe(bool force_first)
++{
++   struct timespec ts;
++   clock_gettime(CLOCK_MONOTONIC, &ts);
++   uint64_t now_ns = (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
++   uint64_t prev_ns = g_kbase_last_hud_ns;
++   if (prev_ns != 0 && (now_ns - prev_ns) < 250000000ULL && !force_first)
++      return;
++   if (prev_ns != 0 && (now_ns - prev_ns) < 50000000ULL)
++      return;
++   g_kbase_last_hud_ns = now_ns;
++
++   uint64_t cur_sub = g_kbase_submits;
++   uint64_t cur_busy = g_kbase_busy_ns;
++   uint64_t dt_ns = (prev_ns && now_ns > prev_ns) ? (now_ns - prev_ns) : 250000000ULL;
++   uint64_t d_sub = cur_sub - g_kbase_last_submits;
++   uint64_t d_busy = cur_busy - g_kbase_last_busy_ns;
++   g_kbase_last_submits = cur_sub;
++   g_kbase_last_busy_ns = cur_busy;
++
++   double load_pct = (double)d_busy * 100.0 / (double)dt_ns;
++   if (load_pct > 100.0) load_pct = 100.0;
++   double subs_per_sec = (double)d_sub * 1e9 / (double)dt_ns;
++   double vram_mb = (double)g_kbase_vram_bytes / (1024.0 * 1024.0);
++
++   double budget_mb = 0.0;
++   FILE *mi = fopen("/proc/meminfo", "r");
++   if (mi) {
++      char line[128];
++      uint64_t avail_kb = 0;
++      while (fgets(line, sizeof(line), mi)) {
++         if (strncmp(line, "MemAvailable:", 13) == 0) {
++            sscanf(line + 13, "%" SCNu64, &avail_kb);
++            break;
++         }
++      }
++      fclose(mi);
++      budget_mb = (double)avail_kb / 1024.0;
++   }
++
++   const char *custom = getenv("PARSNIP_HUD_STATS_FILE");
++   char path[256];
++   if (custom && custom[0]) {
++      snprintf(path, sizeof(path), "%s", custom);
++   } else {
++      const char *tmp = getenv("TMPDIR");
++      if (tmp && tmp[0])
++         snprintf(path, sizeof(path), "%s/parsnip_stats.txt", tmp);
++      else
++         snprintf(path, sizeof(path), "/data/local/tmp/parsnip_stats.txt");
++   }
++   FILE *f = fopen(path, "w");
++   if (!f) f = fopen("/sdcard/Download/parsnip_stats.txt", "w");
++   if (!f) return;
++   fprintf(f, "gpu_load_pct=%.1f\nvram_used_mb=%.2f\nvram_budget_mb=%.1f\nsubmits_per_sec=%.1f\ntotal_submits=%llu\n",
++           load_pct, vram_mb, budget_mb, subs_per_sec, (unsigned long long)cur_sub);
++   fclose(f);
++}
++
 +static struct pan_kmod_bo *
 +kbase_kmod_bo_alloc(struct pan_kmod_dev *dev, struct pan_kmod_vm *exclusive_vm,
 +                    uint64_t size, uint32_t flags)
@@ -2686,6 +2758,7 @@ index 0000000..040ec7d
 +
 +   uint32_t handle = p_atomic_inc_return(&kdev->next_bo_handle);
 +   pan_kmod_bo_init(&kbo->base, dev, exclusive_vm, aligned_size, flags, handle);
++   __sync_fetch_and_add(&g_kbase_vram_bytes, (uint64_t)aligned_size);
 +   return &kbo->base;
 +}
 +
@@ -2694,8 +2767,13 @@ index 0000000..040ec7d
 +{
 +   struct kbase_kmod_bo *kbo = container_of(bo, struct kbase_kmod_bo, base);
 +   struct pan_kmod_dev *dev = bo->dev;
++   uint64_t freed_sz = (uint64_t)bo->size;
 +
 +   pan_kmod_bo_cleanup(bo);
++   if (g_kbase_vram_bytes >= freed_sz)
++      __sync_fetch_and_sub(&g_kbase_vram_bytes, freed_sz);
++   else
++      g_kbase_vram_bytes = 0;
 +
 +   if (kbo->cpu_ptr && kbo->cpu_ptr != MAP_FAILED && kbo->cpu_ptr != kbo->same_va_ptr)
 +      munmap(kbo->cpu_ptr, (size_t)bo->size);
@@ -3215,6 +3293,11 @@ index 0000000..040ec7d
 +      .stride = sp->stride,
 +   };
 +
++   struct timespec ts_sub0 = {0, 0}, ts_sub1 = {0, 0};
++   const char *hud_env = getenv("PARSNIP_HUD_STATS");
++   bool hud_on = (hud_env && hud_env[0] == '1');
++   if (hud_on) clock_gettime(CLOCK_MONOTONIC, &ts_sub0);
++
 +   int ret = ioctl(kdev->base.fd, (int)KBASE_IOCTL_JOB_SUBMIT, &js);
 +   if (ret != 0) {
 +      if (!force_sync) {
@@ -3226,9 +3309,18 @@ index 0000000..040ec7d
 +      return ret;
 +   }
 +
++   __sync_fetch_and_add(&g_kbase_submits, 1ULL);
++
 +   if (!force_sync) {
 +      /* True Async Pipelining: return immediately while Mali executes in background! */
 +      pthread_mutex_unlock(&kdev->submit_lock);
++      if (hud_on) {
++         clock_gettime(CLOCK_MONOTONIC, &ts_sub1);
++         uint64_t dt = (uint64_t)(ts_sub1.tv_sec - ts_sub0.tv_sec) * 1000000000ULL +
++                       (uint64_t)(ts_sub1.tv_nsec - ts_sub0.tv_nsec);
++         __sync_fetch_and_add(&g_kbase_busy_ns, dt + 250000ULL);
++         kbase_write_hud_stats_maybe(true);
++      }
 +      return 0;
 +   }
 +
@@ -3278,6 +3370,14 @@ index 0000000..040ec7d
 +      };
 +      uint8_t kgrp[64];
 +      memset(kgrp, 0, sizeof(kgrp));
++      /* Enable CSF Tiler OOM Incremental Rendering on v11-v13 by default
++       * unless PANVK_KBASE_TILER_IR=0 is explicitly requested. */
++      const char *ir = getenv("PANVK_KBASE_TILER_IR");
++      bool enable_ir = !(ir && strcmp(ir, "0") == 0);
++      if (enable_ir) {
++         uint32_t ir_flag = 1u; /* BASE_CSF_TILER_OOM_IR */
++         memcpy(kgrp + 40, &ir_flag, sizeof(ir_flag));
++      }
 +      for (unsigned i = 0; i < ARRAY_SIZE(grp_ioctls); ++i) {
 +         if (ioctl(kdev->base.fd, (int)grp_ioctls[i], kgrp) == 0 || errno != ENOTTY)
 +            break;

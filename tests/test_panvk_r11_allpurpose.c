@@ -134,7 +134,7 @@ int main(int argc, char **argv) {
            VK_API_VERSION_MINOR(props2.properties.apiVersion),
            VK_API_VERSION_PATCH(props2.properties.apiVersion),
            feats.textureCompressionBC ? "TRUE" : "FALSE");
-    if (!feats.textureCompressionBC || strstr(drv_props.driverInfo, "v9.0-r11") == NULL) {
+    if (!feats.textureCompressionBC || strstr(drv_props.driverInfo, "Parsnip v") == NULL) {
         fprintf(stderr, "FAIL: ICD wrapper or driverInfo mismatch\n"); return 1;
     }
 

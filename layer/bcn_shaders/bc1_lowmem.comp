@@ -1,0 +1,66 @@
+#version 450
+/*
+ * Copyright (c) 2026 Ammar Ashraf (playboiammav)
+ * SPDX-License-Identifier: MIT
+ *
+ * Parsnip PANVK_BC_MODE=lowmem BC1 -> RGB565 (r16ui) compute decoder (50% VRAM).
+ */
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(std430, binding = 0) readonly buffer SrcBuf { uint data[]; };
+layout(binding = 1, r16ui) writeonly uniform uimage2D dstImg;
+
+layout(push_constant) uniform PC {
+    uint src_word_offset;
+    uint img_width;
+    uint img_height;
+    uint row_stride_blocks;
+    uint dst_offset_x;
+    uint dst_offset_y;
+    uint mode_flags;
+} pc;
+
+uvec3 unpack565(uint c) {
+    return uvec3((c >> 11) & 31u, (c >> 5) & 63u, c & 31u);
+}
+
+uint pack565(uvec3 rgb) {
+    return ((rgb.r & 31u) << 11) | ((rgb.g & 63u) << 5) | (rgb.b & 31u);
+}
+
+void main() {
+    uint x = gl_GlobalInvocationID.x;
+    uint y = gl_GlobalInvocationID.y;
+    if (x >= pc.img_width || y >= pc.img_height) return;
+
+    uint bx = x >> 2;
+    uint by = y >> 2;
+    uint lx = x & 3u;
+    uint ly = y & 3u;
+
+    uint block_idx = by * pc.row_stride_blocks + bx;
+    uint w0 = data[pc.src_word_offset + block_idx * 2u + 0u];
+    uint w1 = data[pc.src_word_offset + block_idx * 2u + 1u];
+
+    uint c0 = w0 & 0xffffu;
+    uint c1 = (w0 >> 16) & 0xffffu;
+    uint idx = (w1 >> ((ly * 4u + lx) * 2u)) & 3u;
+
+    uvec3 rgb0 = unpack565(c0);
+    uvec3 rgb1 = unpack565(c1);
+    uint out565;
+
+    if (c0 > c1) {
+        if (idx == 0u) out565 = c0;
+        else if (idx == 1u) out565 = c1;
+        else if (idx == 2u) out565 = pack565((2u * rgb0 + rgb1 + 1u) / 3u);
+        else out565 = pack565((rgb0 + 2u * rgb1 + 1u) / 3u);
+    } else {
+        if (idx == 0u) out565 = c0;
+        else if (idx == 1u) out565 = c1;
+        else if (idx == 2u) out565 = pack565((rgb0 + rgb1) >> 1);
+        else out565 = 0u;
+    }
+
+    imageStore(dstImg, ivec2(int(pc.dst_offset_x + x), int(pc.dst_offset_y + y)), uvec4(out565, 0u, 0u, 0u));
+}

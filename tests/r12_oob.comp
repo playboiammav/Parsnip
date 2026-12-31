@@ -1,0 +1,26 @@
+#version 450
+/*
+ * Copyright (c) 2026 Ammar Ashraf (playboiammav)
+ * SPDX-License-Identifier: MIT
+ *
+ * Out-of-bounds robustBufferAccess2 & robustImageAccess2 silicon verification shader.
+ */
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, binding = 0) readonly buffer SmallBuf { uint src[]; };
+layout(binding = 1) uniform sampler2D smallTex;
+layout(std430, binding = 2) writeonly buffer OutBuf {
+    uint oob_buf_val;
+    uint in_buf_val;
+    vec4 oob_img_val;
+    uint run_counter;
+};
+
+void main() {
+    /* SmallBuf has 16 uints (64 bytes); index 999 is well out-of-bounds */
+    oob_buf_val = src[999];
+    in_buf_val  = src[0];
+    /* smallTex is 4x4; texelFetch at (999, 999) is strictly out-of-bounds */
+    oob_img_val = texelFetch(smallTex, ivec2(999, 999), 0);
+    run_counter = src[1];
+}

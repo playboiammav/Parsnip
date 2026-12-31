@@ -25,6 +25,7 @@
 #include "bcn_shaders/bc5_decode_spv.h"
 #include "bcn_shaders/bc6h_decode_spv.h"
 #include "bcn_shaders/bc7_decode_spv.h"
+#include "bcn_shaders/bc1_lowmem_spv.h"
 #include "bcn_shaders/bcn_blit_spv.h"
 
 #define MAX_INSTANCES 64
@@ -42,7 +43,8 @@ typedef enum {
     BCN_FAMILY_BC5 = 4,
     BCN_FAMILY_BC6H = 5,
     BCN_FAMILY_BC7 = 6,
-    BCN_FAMILY_COUNT = 7
+    BCN_FAMILY_BC1_LOWMEM = 7,
+    BCN_FAMILY_COUNT = 8
 } BCnFamily;
 
 typedef struct {
@@ -54,17 +56,31 @@ typedef struct {
     bool needs_mutable;
 } BCnFormatInfo;
 
+static bool bcn_is_lowmem_mode(void) {
+    const char *m = getenv("PANVK_BC_MODE");
+    return (m && strcasecmp(m, "lowmem") == 0);
+}
+
 static bool get_bcn_format_info(VkFormat fmt, BCnFormatInfo* out) {
     memset(out, 0, sizeof(*out));
     out->family = BCN_FAMILY_NONE;
+    bool lowmem = bcn_is_lowmem_mode();
     switch (fmt) {
     case VK_FORMAT_BC1_RGB_UNORM_BLOCK:
+        if (lowmem) {
+            out->family = BCN_FAMILY_BC1_LOWMEM; out->backing_format = VK_FORMAT_R5G6B5_UNORM_PACK16;
+            out->storage_format = VK_FORMAT_R16_UINT; out->block_bytes = 8; out->mode_flags = 0; out->needs_mutable = true; return true;
+        }
         out->family = BCN_FAMILY_BC1; out->backing_format = VK_FORMAT_R8G8B8A8_UNORM;
         out->storage_format = VK_FORMAT_R8G8B8A8_UNORM; out->block_bytes = 8; out->mode_flags = 0; return true;
     case VK_FORMAT_BC1_RGB_SRGB_BLOCK:
         out->family = BCN_FAMILY_BC1; out->backing_format = VK_FORMAT_R8G8B8A8_SRGB;
         out->storage_format = VK_FORMAT_R8G8B8A8_UNORM; out->block_bytes = 8; out->mode_flags = 0; out->needs_mutable = true; return true;
     case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
+        if (lowmem) {
+            out->family = BCN_FAMILY_BC1_LOWMEM; out->backing_format = VK_FORMAT_R5G6B5_UNORM_PACK16;
+            out->storage_format = VK_FORMAT_R16_UINT; out->block_bytes = 8; out->mode_flags = 1; out->needs_mutable = true; return true;
+        }
         out->family = BCN_FAMILY_BC1; out->backing_format = VK_FORMAT_R8G8B8A8_UNORM;
         out->storage_format = VK_FORMAT_R8G8B8A8_UNORM; out->block_bytes = 8; out->mode_flags = 1; return true;
     case VK_FORMAT_BC1_RGBA_SRGB_BLOCK:
@@ -120,6 +136,7 @@ static void get_family_spv(BCnFamily fam, const uint32_t** code, size_t* size) {
     case BCN_FAMILY_BC5:  *code = g_bc5_decode_spv;  *size = sizeof(g_bc5_decode_spv);  break;
     case BCN_FAMILY_BC6H: *code = g_bc6h_decode_spv; *size = sizeof(g_bc6h_decode_spv); break;
     case BCN_FAMILY_BC7:  *code = g_bc7_decode_spv;  *size = sizeof(g_bc7_decode_spv);  break;
+    case BCN_FAMILY_BC1_LOWMEM: *code = g_bc1_lowmem_spv; *size = sizeof(g_bc1_lowmem_spv); break;
     default: *code = NULL; *size = 0; break;
     }
 }
@@ -1311,6 +1328,8 @@ static void parsnip_load_env_file(void) {
         else if (strcasecmp(k, "bc_mip_priority") == 0) target = "PARSNIP_BC_MIP_PRIORITY";
         else if (strcasecmp(k, "tiler_ir") == 0) target = "PANVK_KBASE_TILER_IR";
         else if (strcasecmp(k, "no_crc") == 0) target = "PANVK_NO_CRC";
+        else if (strcasecmp(k, "bc_mode") == 0) target = "PANVK_BC_MODE";
+        else if (strcasecmp(k, "hud_stats") == 0) target = "PARSNIP_HUD_STATS";
 
         setenv(target, v, 0);
     }
@@ -1339,7 +1358,7 @@ static void parsnip_log_session(VkPhysicalDevice phys, const InstanceData *inst)
     time_t now = time(NULL);
     const char *layout = pan_kmod_kbase_atom_layout_name ? pan_kmod_kbase_atom_layout_name() : "mtk72";
     fprintf(f,
-            "=== Parsnip v9.0-r11 Session (ts=%ld) ===\n"
+            "=== Parsnip v10.0-r12 Session (ts=%ld) ===\n"
             "  GPU:         %s (vendor=0x%04x device=0x%04x API=%u.%u.%u)\n"
             "  AtomLayout:  %s\n"
             "  Env:         BCN=%s SPOOF=%s SYNC=%s NOAFBC=%s HEAP_PCT=%s\n",
