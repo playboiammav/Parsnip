@@ -252,7 +252,7 @@ index 634e828..e3b9d5c 100644
     unsigned indirect_dep = 0;
     if (indirect) {
 diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
-index 0d2dcc9..9ee7880 100644
+index 0d2dcc9..934fe1e 100644
 --- a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
 +++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
 @@ -41,6 +41,8 @@
@@ -264,11 +264,120 @@ index 0d2dcc9..9ee7880 100644
  struct panvk_draw_data {
     struct panvk_draw_info info;
     unsigned vertex_range;
-@@ -1861,6 +1863,384 @@ panvk_per_arch(CmdDrawIndexedIndirect)(VkCommandBuffer commandBuffer,
+@@ -1861,6 +1863,493 @@ panvk_per_arch(CmdDrawIndexedIndirect)(VkCommandBuffer commandBuffer,
     panvk_cmd_draw_indirect(cmdbuf, &draw);
  }
  
 +#else /* PAN_ARCH >= 9: Valhall JM MALLOC_VERTEX_JOB draw path */
++
++static void
++v9_emit_vs_attrib(struct panvk_cmd_buffer *cmdbuf, unsigned attrib_idx,
++                  uint32_t vb_desc_offset, struct mali_attribute_packed *desc)
++{
++   const struct vk_dynamic_graphics_state *dyns =
++      &cmdbuf->vk.dynamic_graphics_state;
++   const struct vk_vertex_input_state *vi = dyns->vi;
++   const struct vk_vertex_attribute_state *attrib_info =
++      &vi->attributes[attrib_idx];
++   const struct vk_vertex_binding_state *buf_info =
++      &vi->bindings[attrib_info->binding];
++   const uint32_t stride = dyns->vi_binding_strides[attrib_info->binding];
++   bool per_instance = buf_info->input_rate == VK_VERTEX_INPUT_RATE_INSTANCE;
++   enum pipe_format f = vk_format_to_pipe_format(attrib_info->format);
++   unsigned buf_idx = vb_desc_offset + attrib_info->binding;
++
++   pan_pack(desc, ATTRIBUTE, cfg) {
++      cfg.offset = attrib_info->offset;
++      cfg.format = GENX(pan_format_from_pipe_format)(f)->hw;
++      cfg.table = 0;
++      cfg.buffer_index = buf_idx;
++      cfg.stride = stride;
++      if (!per_instance) {
++         cfg.attribute_type = MALI_ATTRIBUTE_TYPE_1D;
++         cfg.frequency = MALI_ATTRIBUTE_FREQUENCY_VERTEX;
++         cfg.offset_enable = true;
++      } else if (buf_info->divisor == 1) {
++         cfg.attribute_type = MALI_ATTRIBUTE_TYPE_1D;
++         cfg.frequency = MALI_ATTRIBUTE_FREQUENCY_INSTANCE;
++      } else if (buf_info->divisor == 0) {
++         cfg.attribute_type = MALI_ATTRIBUTE_TYPE_1D;
++         cfg.frequency = MALI_ATTRIBUTE_FREQUENCY_INSTANCE;
++         cfg.stride = 0;
++      } else if (util_is_power_of_two_or_zero(buf_info->divisor)) {
++         cfg.attribute_type = MALI_ATTRIBUTE_TYPE_1D_POT_DIVISOR;
++         cfg.frequency = MALI_ATTRIBUTE_FREQUENCY_INSTANCE;
++         cfg.divisor_r = __builtin_ctz(buf_info->divisor);
++      } else {
++         cfg.attribute_type = MALI_ATTRIBUTE_TYPE_1D_NPOT_DIVISOR;
++         cfg.frequency = MALI_ATTRIBUTE_FREQUENCY_INSTANCE;
++         cfg.divisor_d = pan_compute_npot_divisor(
++            buf_info->divisor, &cfg.divisor_r, &cfg.divisor_e);
++      }
++   }
++}
++
++static VkResult
++v9_prepare_vs_driver_set(struct panvk_cmd_buffer *cmdbuf,
++                         const struct panvk_descriptor_state *desc_state,
++                         const struct panvk_shader_desc_info *desc_info,
++                         struct panvk_shader_desc_state *shader_desc_state)
++{
++   const struct vk_dynamic_graphics_state *dyns =
++      &cmdbuf->vk.dynamic_graphics_state;
++   const struct vk_vertex_input_state *vi = dyns->vi;
++
++   uint32_t vb_count = 0;
++   if (vi) {
++      u_foreach_bit(i, vi->attributes_valid)
++         vb_count = MAX2(vi->attributes[i].binding + 1, vb_count);
++   }
++
++   uint32_t vb_offset = desc_info->dyn_bufs.count + MAX_VS_ATTRIBS + 1;
++   uint32_t desc_count = vb_offset + vb_count;
++   struct pan_ptr driver_set = panvk_cmd_alloc_dev_mem(
++      cmdbuf, desc, desc_count * PANVK_DESCRIPTOR_SIZE, PANVK_DESCRIPTOR_SIZE);
++   if (!driver_set.gpu)
++      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++
++   struct panvk_opaque_desc *descs = driver_set.cpu;
++   for (uint32_t i = 0; i < MAX_VS_ATTRIBS; i++) {
++      if (vi && (vi->attributes_valid & BITFIELD_BIT(i))) {
++         v9_emit_vs_attrib(cmdbuf, i, vb_offset,
++                           (struct mali_attribute_packed *)(&descs[i]));
++      } else {
++         pan_cast_and_pack(&descs[i], ATTRIBUTE, cfg) {
++            cfg.table = 17;
++            cfg.format = (MALI_R16F << 12) | MALI_RGB_COMPONENT_ORDER_RGBA;
++         }
++      }
++   }
++
++   /* Dummy sampler always comes right after the vertex attribs. */
++   pan_cast_and_pack(&descs[MAX_VS_ATTRIBS], SAMPLER, cfg) {
++      cfg.clamp_integer_array_indices = false;
++   }
++
++   panvk_per_arch(cmd_fill_dyn_bufs)(
++      desc_state, desc_info,
++      (struct mali_buffer_packed *)(&descs[MAX_VS_ATTRIBS + 1]));
++
++   for (uint32_t i = 0; i < vb_count; i++) {
++      const struct panvk_attrib_buf *vb = &cmdbuf->state.gfx.vb.bufs[i];
++      const bool nulldesc = (vb->address == 0 && vb->size == 0);
++      if (vi && (vi->bindings_valid & BITFIELD_BIT(i)) && !nulldesc) {
++         pan_cast_and_pack(&descs[vb_offset + i], BUFFER, cfg) {
++            cfg.address = vb->address;
++            cfg.size = vb->size;
++         }
++      } else {
++         pan_cast_and_pack(&descs[vb_offset + i], NULL_DESCRIPTOR, cfg) {}
++      }
++   }
++
++   shader_desc_state->driver_set.dev_addr = driver_set.gpu;
++   shader_desc_state->driver_set.size = desc_count * PANVK_DESCRIPTOR_SIZE;
++   return VK_SUCCESS;
++}
 +
 +static VkResult
 +v9_prepare_driver_set(struct panvk_cmd_buffer *cmdbuf,
@@ -354,8 +463,8 @@ index 0d2dcc9..9ee7880 100644
 +
 +   gfx->desc_state.push_set.consumed = true;
 +
-+   result = v9_prepare_driver_set(cmdbuf, &gfx->desc_state,
-+                                  &vs_shader->desc_info, &gfx->vs.desc);
++   result = v9_prepare_vs_driver_set(cmdbuf, &gfx->desc_state,
++                                     &vs_shader->desc_info, &gfx->vs.desc);
 +   if (result != VK_SUCCESS)
 +      return;
 +   result = panvk_per_arch(cmd_prepare_shader_res_table)(
@@ -1077,9 +1186,27 @@ index b428348..b5aa934 100644
     if (!device->kmod.dev) {
        result = panvk_errorf(instance, VK_ERROR_OUT_OF_HOST_MEMORY,
 diff --git a/src/panfrost/vulkan/panvk_vX_physical_device.c b/src/panfrost/vulkan/panvk_vX_physical_device.c
-index c342e59..34923dc 100644
+index c342e59..9e6a60c 100644
 --- a/src/panfrost/vulkan/panvk_vX_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_vX_physical_device.c
+@@ -97,7 +97,7 @@ panvk_per_arch(get_physical_device_extensions)(
+       .KHR_pipeline_library = true,
+       .KHR_push_descriptor = true,
+       .KHR_relaxed_block_layout = true,
+-      .KHR_robustness2 = PAN_ARCH >= 10,
++      .KHR_robustness2 = PAN_ARCH >= 9,
+       .KHR_sampler_mirror_clamp_to_edge = true,
+       .KHR_sampler_ycbcr_conversion = true,
+       .KHR_separate_depth_stencil_layouts = true,
+@@ -208,7 +208,7 @@ panvk_per_arch(get_physical_device_extensions)(
+       .EXT_queue_family_foreign = true,
+       .EXT_rasterization_order_attachment_access = PAN_ARCH >= 10,
+       .EXT_rgba10x6_formats = PAN_ARCH >= 11,
+-      .EXT_robustness2 = PAN_ARCH >= 10,
++      .EXT_robustness2 = PAN_ARCH >= 9,
+       .EXT_sampler_filter_minmax = PAN_ARCH >= 10,
+       .EXT_scalar_block_layout = true,
+       .EXT_separate_stencil_usage = true,
 @@ -319,7 +319,7 @@ panvk_per_arch(get_physical_device_features)(
        .sampleRateShading = true,
        .dualSrcBlend = true,
@@ -1089,6 +1216,24 @@ index c342e59..34923dc 100644
        .drawIndirectFirstInstance = true,
        .depthClamp = true,
        .depthBiasClamp = true,
+@@ -644,7 +644,7 @@ panvk_per_arch(get_physical_device_features)(
+       /* VK_KHR_robustness2 */
+       .robustBufferAccess2 = PAN_ARCH >= 11,
+       .robustImageAccess2 = false,
+-      .nullDescriptor = PAN_ARCH >= 10,
++      .nullDescriptor = PAN_ARCH >= 9,
+ 
+       /* VK_EXT_shader_tile_image */
+       .shaderTileImageColorReadAccess = PAN_ARCH >= 9,
+@@ -823,7 +823,7 @@ get_api_version()
+    if (version_override)
+       return version_override;
+ 
+-   if (PAN_ARCH >= 10)
++   if (PAN_ARCH >= 9)
+       return VK_MAKE_API_VERSION(0, 1, 4, VK_HEADER_VERSION);
+ 
+    return VK_MAKE_API_VERSION(0, 1, 3, VK_HEADER_VERSION);
 diff --git a/src/util/u_gralloc/u_gralloc_fallback.c b/src/util/u_gralloc/u_gralloc_fallback.c
 index 44fb32d..a726cd2 100644
 --- a/src/util/u_gralloc/u_gralloc_fallback.c
@@ -1120,7 +1265,7 @@ index 44fb32d..a726cd2 100644
  
  #ifdef HAS_FREEDRENO
 diff --git a/src/vulkan/runtime/vk_android.c b/src/vulkan/runtime/vk_android.c
-index 11b8564..2fa6774 100644
+index 11b8564..5ce9ffb 100644
 --- a/src/vulkan/runtime/vk_android.c
 +++ b/src/vulkan/runtime/vk_android.c
 @@ -133,6 +133,10 @@ vk_android_hal_open(const struct hw_module_t *mod, const char *id,
@@ -1173,7 +1318,30 @@ index 11b8564..2fa6774 100644
  
     /* Query image memory requirements for size and supported memory types */
     VkMemoryRequirements mem_reqs;
-@@ -1258,13 +1285,14 @@ vk_common_GetAndroidHardwareBufferPropertiesANDROID(
+@@ -617,13 +644,15 @@ vk_common_QueueSignalReleaseImageANDROID(VkQueue _queue,
+    if (result != VK_SUCCESS)
+       return result;
+ 
+-   const VkSemaphoreGetFdInfoKHR get_fd = {
+-      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR,
+-      .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+-      .semaphore = queue->anb_semaphore,
+-   };
+-   return device->dispatch_table.GetSemaphoreFdKHR(vk_device_to_handle(device),
+-                                                   &get_fd, pNativeFenceFd);
++   /* On mali_kbase Android WSI, drain the present queue and return -1
++    * (already-signaled HAL fence) instead of exporting a userspace eventfd
++    * that would fail SurfaceFlinger/HWComposer SYNC_IOC_MERGE (ENOTTY). */
++   result = device->dispatch_table.QueueWaitIdle(_queue);
++   if (result != VK_SUCCESS)
++      return result;
++
++   *pNativeFenceFd = -1;
++   return VK_SUCCESS;
+ }
+ 
+ #if ANDROID_API_LEVEL >= 26
+@@ -1258,13 +1287,14 @@ vk_common_GetAndroidHardwareBufferPropertiesANDROID(
  
     const native_handle_t *handle = AHardwareBuffer_getNativeHandle(buffer);
     assert(handle && handle->numFds > 0);
@@ -1192,10 +1360,14 @@ index 11b8564..2fa6774 100644
        return result;
 diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
 new file mode 100644
-index 0000000..7b2be7e
+index 0000000..438219c
 --- /dev/null
 +++ b/src/panfrost/lib/kmod/kbase_kmod.c
-@@ -0,0 +1,1010 @@
+@@ -0,0 +1,1248 @@
++/*
++ * SPDX-License-Identifier: MIT
++ * Copyright (c) 2026 Ammar Ashraf (playboiammav)
++ */
 +/*
 + * Mali kbase (v11.0 JM /dev/mali0) backend for Mesa pan_kmod.
 + * SPDX-License-Identifier: MIT
@@ -1266,7 +1438,16 @@ index 0000000..7b2be7e
 +struct kbase_syncobj {
 +   bool in_use;
 +   bool signaled;
++   uint64_t pending_seq;
 +};
++
++struct kbase_fd_seq {
++   int fd;
++   uint64_t seq;
++};
++
++#define KBASE_SEQ_RING 2048
++#define KBASE_FD_SEQ_SLOTS 64
 +
 +struct kbase_kmod_dev {
 +   struct pan_kmod_dev base;
@@ -1274,6 +1455,13 @@ index 0000000..7b2be7e
 +   uint32_t next_bo_handle;
 +   uint8_t next_atom_num;
 +   pthread_mutex_t submit_lock;
++   pthread_cond_t atom_cond;
++   bool atom_in_flight[256];
++   uint64_t atom_seq[256];
++   bool reader_started;
++   bool reader_stop;
++   int wakeup_efd;
++   pthread_t reader_thread;
 +};
 +
 +struct kbase_kmod_bo {
@@ -1345,6 +1533,42 @@ index 0000000..7b2be7e
 +static pthread_cond_t g_sync_cond;
 +static pthread_once_t g_sync_once = PTHREAD_ONCE_INIT;
 +static struct kbase_syncobj g_syncobjs[MAX_SYNCOBJS];
++static uint64_t g_next_seq = 1;
++static uint64_t g_seq_done_id[KBASE_SEQ_RING];
++static struct kbase_fd_seq g_fd_seqs[KBASE_FD_SEQ_SLOTS];
++
++static inline bool
++kbase_seq_is_done_locked(uint64_t seq)
++{
++   if (seq == 0)
++      return true;
++   return g_seq_done_id[seq & (KBASE_SEQ_RING - 1)] == seq;
++}
++
++static inline bool
++kbase_syncobj_is_signaled_locked(uint32_t h)
++{
++   if (h == 0 || h >= MAX_SYNCOBJS || !g_syncobjs[h].in_use)
++      return false;
++   if (g_syncobjs[h].signaled)
++      return true;
++   if (g_syncobjs[h].pending_seq != 0 &&
++       kbase_seq_is_done_locked(g_syncobjs[h].pending_seq)) {
++      g_syncobjs[h].signaled = true;
++      g_syncobjs[h].pending_seq = 0;
++      return true;
++   }
++   return false;
++}
++
++static uint64_t
++kbase_alloc_seq_locked(void)
++{
++   uint64_t seq = g_next_seq++;
++   if (seq == 0) seq = g_next_seq++;
++   g_seq_done_id[seq & (KBASE_SEQ_RING - 1)] = 0;
++   return seq;
++}
 +
 +static void
 +kbase_sync_init_once(void)
@@ -1354,6 +1578,18 @@ index 0000000..7b2be7e
 +   pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
 +   pthread_cond_init(&g_sync_cond, &attr);
 +   pthread_condattr_destroy(&attr);
++}
++
++static void
++kbase_complete_seq(uint64_t seq)
++{
++   if (seq == 0)
++      return;
++   pthread_once(&g_sync_once, kbase_sync_init_once);
++   pthread_mutex_lock(&g_sync_lock);
++   g_seq_done_id[seq & (KBASE_SEQ_RING - 1)] = seq;
++   pthread_cond_broadcast(&g_sync_cond);
++   pthread_mutex_unlock(&g_sync_lock);
 +}
 +
 +static int
@@ -1366,6 +1602,7 @@ index 0000000..7b2be7e
 +      if (!g_syncobjs[i].in_use) {
 +         g_syncobjs[i].in_use = true;
 +         g_syncobjs[i].signaled = (flags & DRM_SYNCOBJ_CREATE_SIGNALED) != 0;
++         g_syncobjs[i].pending_seq = 0;
 +         *handle = i;
 +         pthread_mutex_unlock(&g_sync_lock);
 +         return 0;
@@ -1387,6 +1624,7 @@ index 0000000..7b2be7e
 +   pthread_mutex_lock(&g_sync_lock);
 +   g_syncobjs[handle].in_use = false;
 +   g_syncobjs[handle].signaled = false;
++   g_syncobjs[handle].pending_seq = 0;
 +   pthread_mutex_unlock(&g_sync_lock);
 +   return 0;
 +}
@@ -1399,8 +1637,10 @@ index 0000000..7b2be7e
 +   pthread_mutex_lock(&g_sync_lock);
 +   for (uint32_t i = 0; i < count; ++i) {
 +      uint32_t h = handles[i];
-+      if (h > 0 && h < MAX_SYNCOBJS && g_syncobjs[h].in_use)
++      if (h > 0 && h < MAX_SYNCOBJS && g_syncobjs[h].in_use) {
 +         g_syncobjs[h].signaled = true;
++         g_syncobjs[h].pending_seq = 0;
++      }
 +   }
 +   pthread_cond_broadcast(&g_sync_cond);
 +   pthread_mutex_unlock(&g_sync_lock);
@@ -1414,8 +1654,10 @@ index 0000000..7b2be7e
 +   pthread_mutex_lock(&g_sync_lock);
 +   for (uint32_t i = 0; i < count; ++i) {
 +      uint32_t h = handles[i];
-+      if (h > 0 && h < MAX_SYNCOBJS && g_syncobjs[h].in_use)
++      if (h > 0 && h < MAX_SYNCOBJS && g_syncobjs[h].in_use) {
 +         g_syncobjs[h].signaled = false;
++         g_syncobjs[h].pending_seq = 0;
++      }
 +   }
 +   pthread_mutex_unlock(&g_sync_lock);
 +   return 0;
@@ -1426,10 +1668,15 @@ index 0000000..7b2be7e
 +{
 +   pthread_once(&g_sync_once, kbase_sync_init_once);
 +   pthread_mutex_lock(&g_sync_lock);
-+   bool sig = (src_handle > 0 && src_handle < MAX_SYNCOBJS &&
-+               g_syncobjs[src_handle].in_use && g_syncobjs[src_handle].signaled);
-+   if (dst_handle > 0 && dst_handle < MAX_SYNCOBJS && g_syncobjs[dst_handle].in_use)
++   bool sig = kbase_syncobj_is_signaled_locked(src_handle);
++   uint64_t pseq = (!sig && src_handle > 0 && src_handle < MAX_SYNCOBJS &&
++                    g_syncobjs[src_handle].in_use)
++                      ? g_syncobjs[src_handle].pending_seq
++                      : 0;
++   if (dst_handle > 0 && dst_handle < MAX_SYNCOBJS && g_syncobjs[dst_handle].in_use) {
 +      g_syncobjs[dst_handle].signaled = sig;
++      g_syncobjs[dst_handle].pending_seq = pseq;
++   }
 +   pthread_cond_broadcast(&g_sync_cond);
 +   pthread_mutex_unlock(&g_sync_lock);
 +   return 0;
@@ -1462,9 +1709,7 @@ index 0000000..7b2be7e
 +      bool found_first = false;
 +
 +      for (uint32_t i = 0; i < count; ++i) {
-+         uint32_t h = handles[i];
-+         if (h > 0 && h < MAX_SYNCOBJS && g_syncobjs[h].in_use &&
-+             g_syncobjs[h].signaled) {
++         if (kbase_syncobj_is_signaled_locked(handles[i])) {
 +            signaled_count++;
 +            if (!found_first) {
 +               first = i;
@@ -1504,14 +1749,28 @@ index 0000000..7b2be7e
 +{
 +   (void)kdev;
 +   bool sig = false;
-+   if (handle > 0 && handle < MAX_SYNCOBJS) {
-+      pthread_mutex_lock(&g_sync_lock);
-+      sig = g_syncobjs[handle].in_use && g_syncobjs[handle].signaled;
-+      pthread_mutex_unlock(&g_sync_lock);
-+   }
++   uint64_t pseq = 0;
++   pthread_mutex_lock(&g_sync_lock);
++   sig = kbase_syncobj_is_signaled_locked(handle);
++   if (!sig && handle > 0 && handle < MAX_SYNCOBJS && g_syncobjs[handle].in_use)
++      pseq = g_syncobjs[handle].pending_seq;
++   pthread_mutex_unlock(&g_sync_lock);
++
 +   int efd = eventfd(sig ? 1 : 0, EFD_CLOEXEC | EFD_NONBLOCK);
 +   if (efd < 0)
 +      return -1;
++
++   if (pseq != 0) {
++      pthread_mutex_lock(&g_sync_lock);
++      for (int i = 0; i < KBASE_FD_SEQ_SLOTS; ++i) {
++         if (g_fd_seqs[i].fd == 0 || g_fd_seqs[i].fd == efd) {
++            g_fd_seqs[i].fd = efd;
++            g_fd_seqs[i].seq = pseq;
++            break;
++         }
++      }
++      pthread_mutex_unlock(&g_sync_lock);
++   }
 +   *out_fd = efd;
 +   return 0;
 +}
@@ -1521,17 +1780,44 @@ index 0000000..7b2be7e
 +{
 +   (void)kdev;
 +   pthread_once(&g_sync_once, kbase_sync_init_once);
-+   uint64_t val = 0;
++
++   uint64_t pseq = 0;
++   if (fd >= 0) {
++      pthread_mutex_lock(&g_sync_lock);
++      for (int i = 0; i < KBASE_FD_SEQ_SLOTS; ++i) {
++         if (g_fd_seqs[i].fd == fd) {
++            pseq = g_fd_seqs[i].seq;
++            g_fd_seqs[i].fd = 0;
++            g_fd_seqs[i].seq = 0;
++            break;
++         }
++      }
++      pthread_mutex_unlock(&g_sync_lock);
++   }
++
 +   bool sig = true;
++   if (pseq != 0) {
++      pthread_mutex_lock(&g_sync_lock);
++      sig = kbase_seq_is_done_locked(pseq);
++      if (handle > 0 && handle < MAX_SYNCOBJS && g_syncobjs[handle].in_use) {
++         g_syncobjs[handle].signaled = sig;
++         g_syncobjs[handle].pending_seq = sig ? 0 : pseq;
++      }
++      pthread_cond_broadcast(&g_sync_cond);
++      pthread_mutex_unlock(&g_sync_lock);
++      return 0;
++   }
++
 +   if (fd >= 0) {
 +      struct pollfd pfd = { .fd = fd, .events = POLLIN };
-+      sig = (poll(&pfd, 1, 0) > 0);
-+      (void)val;
++      sig = (poll(&pfd, 1, 2000) > 0);
 +   }
 +   if (handle > 0 && handle < MAX_SYNCOBJS) {
 +      pthread_mutex_lock(&g_sync_lock);
-+      if (g_syncobjs[handle].in_use)
++      if (g_syncobjs[handle].in_use) {
 +         g_syncobjs[handle].signaled = sig;
++         g_syncobjs[handle].pending_seq = 0;
++      }
 +      pthread_cond_broadcast(&g_sync_cond);
 +      pthread_mutex_unlock(&g_sync_lock);
 +   }
@@ -1779,7 +2065,9 @@ index 0000000..7b2be7e
 +   kdev->tracking_map = track;
 +   kdev->next_bo_handle = 1;
 +   kdev->next_atom_num = 1;
++   kdev->wakeup_efd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
 +   pthread_mutex_init(&kdev->submit_lock, NULL);
++   pthread_cond_init(&kdev->atom_cond, NULL);
 +
 +   struct pan_kmod_driver drv_info = {
 +      .version = { .major = 1, .minor = 5 },
@@ -1816,8 +2104,21 @@ index 0000000..7b2be7e
 +{
 +   struct kbase_kmod_dev *kdev = container_of(dev, struct kbase_kmod_dev, base);
 +   kbase_unregister_dev(kdev);
++   if (kdev->reader_started) {
++      pthread_mutex_lock(&kdev->submit_lock);
++      kdev->reader_stop = true;
++      pthread_mutex_unlock(&kdev->submit_lock);
++      if (kdev->wakeup_efd >= 0) {
++         uint64_t one = 1;
++         (void)write(kdev->wakeup_efd, &one, sizeof(one));
++      }
++      pthread_join(kdev->reader_thread, NULL);
++   }
++   if (kdev->wakeup_efd >= 0)
++      close(kdev->wakeup_efd);
 +   if (kdev->tracking_map && kdev->tracking_map != MAP_FAILED)
 +      munmap(kdev->tracking_map, 4096);
++   pthread_cond_destroy(&kdev->atom_cond);
 +   pthread_mutex_destroy(&kdev->submit_lock);
 +   pan_kmod_dev_cleanup(dev);
 +   pan_kmod_free(dev->allocator, kdev);
@@ -2062,7 +2363,58 @@ index 0000000..7b2be7e
 +   (void)dev; (void)bo; (void)label;
 +}
 +
-+/* ==================== kbase pan_kmod_ioctl Interceptor ==================== */
++/* ==================== Async Event Reader Thread & Job Submit ==================== */
++
++static void *
++kbase_event_reader_main(void *arg)
++{
++   struct kbase_kmod_dev *kdev = (struct kbase_kmod_dev *)arg;
++   struct pollfd pfds[2] = {
++      { .fd = kdev->base.fd, .events = POLLIN },
++      { .fd = kdev->wakeup_efd, .events = POLLIN },
++   };
++
++   for (;;) {
++      int pr = poll(pfds, (kdev->wakeup_efd >= 0) ? 2 : 1, -1);
++      if (pr < 0) {
++         if (errno == EINTR) continue;
++         break;
++      }
++
++      if (pfds[0].revents & POLLIN) {
++         uint8_t ev[24];
++         ssize_t n = read(kdev->base.fd, ev, sizeof(ev));
++         if (n >= 8) {
++            uint32_t ev_code = 0;
++            memcpy(&ev_code, ev, 4);
++            uint8_t anum = ev[4];
++            if (ev_code != 1) {
++               mesa_loge("kbase_event_reader: atom=%u finished with event_code=0x%x",
++                         (unsigned)anum, ev_code);
++            }
++            uint64_t seq = 0;
++            pthread_mutex_lock(&kdev->submit_lock);
++            if (anum > 0) {
++               seq = kdev->atom_seq[anum];
++               kdev->atom_seq[anum] = 0;
++               kdev->atom_in_flight[anum] = false;
++               pthread_cond_broadcast(&kdev->atom_cond);
++            }
++            pthread_mutex_unlock(&kdev->submit_lock);
++            kbase_complete_seq(seq);
++         }
++      }
++
++      if ((kdev->wakeup_efd >= 0 && (pfds[1].revents & POLLIN)) || kdev->reader_stop) {
++         pthread_mutex_lock(&kdev->submit_lock);
++         bool stop = kdev->reader_stop;
++         pthread_mutex_unlock(&kdev->submit_lock);
++         if (stop)
++            break;
++      }
++   }
++   return NULL;
++}
 +
 +static int
 +kbase_submit_jc(struct kbase_kmod_dev *kdev, struct drm_panfrost_submit *sub)
@@ -2075,14 +2427,53 @@ index 0000000..7b2be7e
 +
 +   __sync_synchronize();
 +
++   const char *sync_env = getenv("PARSNIP_SYNC_SUBMIT");
++   bool force_sync = (sync_env && sync_env[0] == '1');
++
 +   pthread_mutex_lock(&kdev->submit_lock);
++   if (!force_sync && !kdev->reader_started) {
++      if (pthread_create(&kdev->reader_thread, NULL, kbase_event_reader_main, kdev) == 0) {
++         kdev->reader_started = true;
++      } else {
++         force_sync = true;
++      }
++   }
++
++   /* Allocate a free atom_number (1..255), waiting only if all 255 are in-flight */
++   uint8_t anum = 0;
++   for (;;) {
++      for (int tries = 0; tries < 255; ++tries) {
++         uint8_t cand = kdev->next_atom_num++;
++         if (cand == 0) cand = kdev->next_atom_num++;
++         if (!kdev->atom_in_flight[cand]) {
++            anum = cand;
++            break;
++         }
++      }
++      if (anum != 0) break;
++      pthread_cond_wait(&kdev->atom_cond, &kdev->submit_lock);
++   }
++
++   uint64_t seq = 0;
++   if (!force_sync) {
++      pthread_once(&g_sync_once, kbase_sync_init_once);
++      pthread_mutex_lock(&g_sync_lock);
++      seq = kbase_alloc_seq_locked();
++      if (sub->out_sync > 0 && sub->out_sync < MAX_SYNCOBJS &&
++          g_syncobjs[sub->out_sync].in_use) {
++         g_syncobjs[sub->out_sync].signaled = false;
++         g_syncobjs[sub->out_sync].pending_seq = seq;
++      }
++      pthread_mutex_unlock(&g_sync_lock);
++      kdev->atom_in_flight[anum] = true;
++      kdev->atom_seq[anum] = seq;
++   }
++
 +   uint8_t atom[72];
 +   memset(atom, 0, sizeof(atom));
 +   uint64_t jc = sub->jc;
-+   uint64_t udata0 = 0x50414E564B000001ULL; /* "PANVK" */
++   uint64_t udata0 = 0x50414E564B000000ULL | (uint64_t)anum;
 +   uint32_t core_req = (sub->requirements & PANFROST_JD_REQ_FS) ? 0x00000041U : 0x0000004eU;
-+   uint8_t anum = kdev->next_atom_num++;
-+   if (anum == 0) anum = kdev->next_atom_num++;
 +
 +   memcpy(atom + 0x08, &jc, 8);
 +   memcpy(atom + 0x10, &udata0, 8);
@@ -2097,27 +2488,42 @@ index 0000000..7b2be7e
 +   };
 +
 +   int ret = ioctl(kdev->base.fd, (int)KBASE_IOCTL_JOB_SUBMIT, &js);
-+   if (ret == 0) {
-+      struct pollfd pfd = { .fd = kdev->base.fd, .events = POLLIN };
-+      if (poll(&pfd, 1, 5000) > 0) {
-+         uint8_t ev[64];
-+         ssize_t n = read(kdev->base.fd, ev, sizeof(ev));
-+         if (n >= 4) {
-+            uint32_t ev_code = 0;
-+            memcpy(&ev_code, ev, 4);
-+            if (ev_code != 1) {
-+               mesa_loge("kbase_submit_jc: GPU job finished with event_code=0x%x (jc=0x%llx)",
-+                         ev_code, (unsigned long long)jc);
-+               ret = -1;
-+               errno = EIO;
-+            }
-+         }
-+      } else {
-+         mesa_loge("kbase_submit_jc: poll timed out waiting for jc=0x%llx",
-+                   (unsigned long long)jc);
-+         ret = -1;
-+         errno = ETIMEDOUT;
++   if (ret != 0) {
++      if (!force_sync) {
++         kdev->atom_in_flight[anum] = false;
++         kdev->atom_seq[anum] = 0;
 +      }
++      pthread_mutex_unlock(&kdev->submit_lock);
++      if (seq) kbase_complete_seq(seq);
++      return ret;
++   }
++
++   if (!force_sync) {
++      /* True Async Pipelining: return immediately while Mali executes in background! */
++      pthread_mutex_unlock(&kdev->submit_lock);
++      return 0;
++   }
++
++   /* Synchronous debug fallback (PARSNIP_SYNC_SUBMIT=1) */
++   struct pollfd pfd = { .fd = kdev->base.fd, .events = POLLIN };
++   if (poll(&pfd, 1, 5000) > 0) {
++      uint8_t ev[24];
++      ssize_t n = read(kdev->base.fd, ev, sizeof(ev));
++      if (n >= 4) {
++         uint32_t ev_code = 0;
++         memcpy(&ev_code, ev, 4);
++         if (ev_code != 1) {
++            mesa_loge("kbase_submit_jc: GPU job finished with event_code=0x%x (jc=0x%llx)",
++                      ev_code, (unsigned long long)jc);
++            ret = -1;
++            errno = EIO;
++         }
++      }
++   } else {
++      mesa_loge("kbase_submit_jc: poll timed out waiting for jc=0x%llx",
++                (unsigned long long)jc);
++      ret = -1;
++      errno = ETIMEDOUT;
 +   }
 +   pthread_mutex_unlock(&kdev->submit_lock);
 +

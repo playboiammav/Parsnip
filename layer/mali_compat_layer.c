@@ -1,3 +1,7 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Ammar Ashraf (playboiammav)
+ */
 #define _GNU_SOURCE
 #include <android/log.h>
 #include <pthread.h>

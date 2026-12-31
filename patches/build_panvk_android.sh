@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Ammar Ashraf (playboiammav)
 # Reproducible build script for Universal r3 PanVK Mali-Kbase (v6/v7/v9 + Disk Shader Cache + built-in BC1-BC7)
 set -euo pipefail
 

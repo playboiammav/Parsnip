@@ -1,4 +1,8 @@
 /*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Ammar Ashraf (playboiammav)
+ */
+/*
  * Standalone shims for PanVK-on-kbase (Android zero-Termux-dependency build).
  * Replaces libdrm.so (forwarding syncobj/panfrost ioctls to pan_kmod_kbase_ioctl)
  * and stubs unused debug-only SPIRV-Tools disassembly helpers in libvtn.a.

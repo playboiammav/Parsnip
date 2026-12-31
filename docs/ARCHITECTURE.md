@@ -50,3 +50,24 @@ Furthermore, `pan_kmod_kbase_ioctl` dispatches DRM syncobj ioctls by `_IOC_NR(op
 - `src/panfrost/vulkan/meson.build` + `panvk_macros.h` + `panvk_physical_device.c` + `panvk_vX_physical_device.c`: Universal `v6 + v7 + v9` dispatch, `multiDrawIndirect = PAN_ARCH >= 9`, and kbase `/dev/mali0` discovery.
 - `src/panfrost/vulkan/panvk_image.c`: `PANVK_NOAFBC=1` runtime toggle.
 - `src/vulkan/runtime/vk_android.c` + `src/panfrost/vulkan/panvk_android.c` + `src/util/u_gralloc/u_gralloc_fallback.c`: MediaTek Gralloc `fd[1]` `/dmabuf` selection, `DRM_FORMAT_MOD_LINEAR` fallback, and weak `panvk_bcn_wrap_hal_device()` hook in `vk_android_hal_open()`.
+
+---
+
+## v3.0 (`r4` / `r5`) Engineering Additions
+
+### True Async Job Pipelining (`kbase_kmod.c`)
+- **Background Event Reader:** Each `kbase_kmod_dev` lazily spawns `kbase_event_reader_main` (`pthread`) on first submit and tears it down cleanly via a `wakeup_efd` `eventfd` in `kbase_kmod_dev_destroy`.
+- **In-Flight Atom Slots:** Up to 255 concurrent atom IDs (`1..255`) track `atom_in_flight[]` and `atom_seq[]`. `DRM_IOCTL_PANFROST_SUBMIT` submits via `KBASE_IOCTL_JOB_SUBMIT` and returns immediately without blocking on `poll`/`read`.
+- **Process-Global Async Syncobj:** `HANDLE_TO_FD` / `FD_TO_HANDLE` carry pending sequence IDs across `panvk_queue_transfer_sync` so `vkWaitForFences` and semaphore waits block only when the app explicitly synchronizes. Set `PARSNIP_SYNC_SUBMIT=1` for synchronous debug mode.
+
+### Android SurfaceFlinger `sync_fd` Fix (`vk_android.c`)
+- In `vk_common_QueueSignalReleaseImageANDROID`, Parsnip drains the present queue (`QueueWaitIdle`) and returns `*pNativeFenceFd = -1` (valid already-signaled Android HAL fence) instead of exporting a userspace `eventfd` that fails SurfaceFlinger/HWComposer `SYNC_IOC_MERGE` with `ENOTTY`.
+
+### Built-In Compute `CopyImage`/`BlitImage`, Mip Priority & Spoofing (`panvk_bcn_builtin.c`)
+- Intercepts `vkCmdCopyImage{,2}` and `vkCmdBlitImage{,2}` for tracked BCn images; blits execute via an embedded GLSL 450 compute shader (`bcn_blit.comp` / `bcn_blit_spv.h`) supporting `NEAREST` and `LINEAR` filtering.
+- `PARSNIP_BC_MIP_PRIORITY=1` (default) orders multi-region `vkCmdCopyBufferToImage` uploads from highest `mipLevel` downward.
+- `PARSNIP_SPOOF=amd|nvidia|adreno` optionally overrides `vendorID`, `deviceID`, and `deviceName`.
+
+### Valhall `v9` JM Vulkan 1.4.370 & `VK_EXT_robustness2` (`r5`)
+- Widened `get_api_version()` to `VK_MAKE_API_VERSION(0, 1, 4, VK_HEADER_VERSION)` and enabled `VK_EXT_robustness2` (`nullDescriptor = true`) for `PAN_ARCH >= 9`, leveraging Mesa's existing Valhall `MALI_NULL_DESCRIPTOR` and `panvk_vX_nir_lower_descriptors.c` lowering.
+- Silicon testing on Mali-G57 (`v9`) confirmed that `MALI_SAMPLER` bits `0:4..5` (`reduction_mode`) are ignored by Valhall Gen 1 hardware (introduced in Gen 2 / `v10`), so `VK_EXT_sampler_filter_minmax` remains honestly gated to `PAN_ARCH >= 10`.

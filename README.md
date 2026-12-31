@@ -1,140 +1,135 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="Parsnip Banner" width="100%"/>
+  <img src="assets/banner.png" alt="Parsnip — Mesa 27 PanVK over Android /dev/mali0" width="100%">
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Vulkan-1.3.370-E11D48?style=flat-square&logo=vulkan&logoColor=white" alt="Vulkan 1.3.370"/>
-  <img src="https://img.shields.io/badge/Mesa-27.0.0--devel-0284C7?style=flat-square" alt="Mesa 27.0.0-devel"/>
-  <img src="https://img.shields.io/badge/Android-arm64--v8a%20(API%2029+)-10B981?style=flat-square&logo=android&logoColor=white" alt="Android arm64-v8a"/>
-  <img src="https://img.shields.io/badge/Architectures-Bifrost%20v6%2Fv7%20%2B%20Valhall%20v9-6366F1?style=flat-square" alt="v6/v7/v9"/>
-  <img src="https://img.shields.io/badge/Root-Not%20Required-059669?style=flat-square" alt="Zero Root"/>
-  <img src="https://img.shields.io/badge/License-MIT-475569?style=flat-square" alt="MIT License"/>
+  <img src="https://img.shields.io/badge/Vulkan-1.4.370-E11D48?style=for-the-badge&logo=vulkan&logoColor=white" alt="Vulkan 1.4.370">
+  <img src="https://img.shields.io/badge/Mesa-27.0.0--devel-7C3AED?style=for-the-badge" alt="Mesa 27">
+  <img src="https://img.shields.io/badge/Android-arm64--v8a-10B981?style=for-the-badge&logo=android&logoColor=white" alt="Android arm64-v8a">
+  <img src="https://img.shields.io/badge/Mali_JM-v6%20%7C%20v7%20%7C%20v9-06B6D4?style=for-the-badge" alt="Mali v6/v7/v9">
+  <img src="https://img.shields.io/badge/Root-Not_Required-F59E0B?style=for-the-badge" alt="Zero Root">
+  <img src="https://img.shields.io/badge/License-MIT-3B82F6?style=for-the-badge" alt="MIT License">
 </p>
 
----
+> [!IMPORTANT]
+> **Parsnip v3.0 (`r5`)** is a standalone, zero-root, open-source **Mesa 27 PanVK Vulkan 1.4.370** driver that runs directly on stock Android `/dev/mali0` (`mali_kbase` v11.0) kernels — bringing **Turnip-style custom Vulkan drivers** to ARM Mali Bifrost & Valhall JM devices with **built-in on-GPU BC1–BC7 decompression**, **true async job pipelining**, and **zero Termux/external runtime dependencies**.
 
-## Why This Exists
-
-Qualcomm Adreno devices on Android have long benefited from **Mesa Turnip over KGSL**, giving emulators and translation layers a modern, open-source Vulkan driver without touching the stock kernel. **ARM Mali devices had no equivalent** — upstream Mesa PanVK only targets the mainline Linux DRM `panfrost`/`panthor` kernel drivers, leaving millions of stock Android Mali phones locked to Arm's closed-source `libGLES_mali.so` (which lacks `textureCompressionBC`, `VK_EXT_multi_draw`, and open compiler control). **Parsnip bridges that gap**: it runs Mesa 27 PanVK directly on stock Android `/dev/mali0` (`mali_kbase 11.0`) as a zero-root, zero-dependency Adrenotools driver with built-in GPU BC1–BC7 decompression.
-
----
-
-## Driver Comparison Matrix
-
-| Capability | Arm Proprietary Blob (`libGLES_mali.so`) | Upstream Mesa PanVK (Linux DRM) | **Parsnip Universal (`r3`)** |
-|---|---|---|---|
-| **Kernel Requirement** | Stock Android `/dev/mali0` (`kbase`) | Mainline Linux `panfrost`/`panthor` DRM | **Stock Android `/dev/mali0` (`kbase 11.0`)** |
-| **Root / `/vendor` Modification** | Pre-installed | Custom kernel required | **None (unprivileged `0666` `/dev/mali0`)** |
-| **Android HAL (`HMI`) & `AHardwareBuffer`** | Native | Partial / DRM-dependent | **Full `HMI` HAL + MediaTek Gralloc Fix** |
-| **Valhall `v9` JM Support (`G57`/`G68`/`G77`/`G78`)** | Yes | Not wired in `jm/` | **Full (`v6 + v7 + v9` in one binary)** |
-| **BC1–BC7 Texture Compression** | **No** (`textureCompressionBC = FALSE`) | Hardware-dependent | **Built-in GPU BC1–BC7 + SRGB + Mips** |
-| **`VK_EXT_multi_draw`** | **No** | No | **Built-in (`PANVK_BCN=1`)** |
-| **GPU-Driven `DrawIndirect` / `DrawIndexedIndirect`** | Yes | `v6/v7` and `v10+` only | **Yes (`panlib_v9_draw_indirect` precomp)** |
-| **Disk Shader Cache** | Proprietary | `zlib`/`zstd` | **Enabled (stock `/system/lib64/libz.so`)** |
-| **Runtime Dependencies** | Vendor blobs | `libdrm`, `libc++_shared`, `libzstd` | **Stock Android `/system/lib64/` ONLY** |
+> [!TIP]
+> **Quick Install:** Download [`Parsnip_Universal_r5.zip`](release/Parsnip_Universal_r5.zip) from the [v3.0-r5 Release](https://github.com/playboiammav/Parsnip/releases/tag/v3.0-r5) and load it directly in any **Adrenotools-compatible** Android emulator (Winlator, Dolphin, Switch emulators, etc.). No root, no kernel patches, and no separate Vulkan layer required.
 
 ---
 
-## Architecture
+## Why Parsnip Exists
+
+Adreno devices on Android have long enjoyed **Mesa Turnip** running directly over Qualcomm's proprietary `/dev/kgsl-3d0` kernel driver. ARM Mali devices had no equivalent: upstream Mesa PanVK requires a mainline Linux DRM `panfrost`/`panthor` kernel, while stock Android phones ship with Arm's proprietary `mali_kbase` character device (`/dev/mali0`) and closed-source `libGLES_mali.so` blobs that lack desktop BC1–BC7 texture compression and stall behind outdated Vulkan revisions.
+
+**Parsnip bridges that gap.** It implements a clean-room `kbase_kmod` backend inside Mesa 27 PanVK, unlocks Valhall `v9` Job Manager (JM) **Vulkan 1.4.370** + `VK_EXT_robustness2` (`nullDescriptor`), fixes MediaTek Gralloc & Android SurfaceFlinger WSI, and embeds a bit-exact on-GPU **BC1–BC7** engine directly inside a single `8.1 MiB` Adrenotools HAL binary.
+
+---
+
+## Feature Comparison Matrix
+
+| Capability | Stock Arm `libGLES_mali.so` | Upstream Mesa PanVK (DRM) | **Parsnip v3.0 (`r5`)** |
+| :--- | :---: | :---: | :---: |
+| **Runs on Stock Android `/dev/mali0`** | Yes | No (needs Linux DRM) | **Yes (`mali_kbase 11.0`, Zero Root)** |
+| **Vulkan API Version (Mali-G57 `v9`)** | `1.1` / `1.3` (vendor-locked) | `v9` JM unsupported | **`1.4.370`** |
+| **Architectures in One Binary** | Device-specific | `v6`/`v7` + `v10+` | **Universal `v6` + `v7` + `v9` JM** |
+| **Android `HMI` HAL & `AHardwareBuffer`** | Yes | Partial (no MTK fix) | **Yes (MediaTek `fd[1]` + `-1` fence fix)** |
+| **Built-In GPU BC1–BC7 + Copy/Blit** | No (`textureCompressionBC=0`) | No | **Yes (All 16 BCn + SRGB + Compute Blit)** |
+| **`VK_EXT_robustness2` (`nullDescriptor`)** | Driver-dependent | `v10+` only | **Yes (Hardware verified on `v9`)** |
+| **GPU `DrawIndirect` / `DrawIndexedIndirect`** | Yes | `v6`/`v7` & `v10+` | **Yes (`panlib_v9` OpenCL precomp)** |
+| **True Async Job Pipelining** | Yes | DRM scheduler | **Yes (Background reader thread, 255 atoms)** |
+| **Disk Shader Cache & GPU Spoofing** | No spoofing | Yes (needs `libzstd`) | **Yes (`/system/lib64/libz.so` + `PARSNIP_SPOOF`)** |
+| **Runtime Dependencies (`NEEDED`)** | Proprietary vendor blobs | `libdrm.so`, `libc++_shared.so` | **100% Stock Android `/system/lib64/` only** |
+
+---
+
+## System Architecture
 
 <p align="center">
-  <img src="assets/architecture.svg" alt="Parsnip Architecture" width="100%"/>
+  <img src="assets/architecture.png" alt="Parsnip v3.0 System Architecture" width="100%">
 </p>
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the complete `mali_kbase` v11.0 ioctl specification, descriptor layouts, and Android WSI `sync_fd` audit.
+For byte-level IOCTL tables, Valhall descriptor layouts, and patch breakdown, see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ---
 
-## Supported Mali JM GPUs (`mali_kbase` v11.x)
+## Supported ARM Mali JM GPUs
 
-| Architecture | PanVK Backend | Target Mali GPUs | Status |
-|---|---|---|---|
-| **Bifrost `v6`** | `libpanvk_v6.a` (JM) | Mali-G72, Mali-G51, Mali-G31 | Compiled in Universal `r3` |
-| **Bifrost `v7`** | `libpanvk_v7.a` (JM) | Mali-G52, Mali-G76 | Compiled in Universal `r3` |
-| **Valhall `v9`** | `libpanvk_v9.a` (JM) | **Mali-G57 (MC2 `0x9093`)**, Mali-G68, Mali-G77, Mali-G78 | **Hardware-verified on MT6789** |
+Parsnip targets Android devices running stock **`mali_kbase` v11.x (Job Manager)** with `/dev/mali0` accessible (`0666`):
+
+| Architecture | Generation | Target GPUs | Mesa Arch | Status |
+| :--- | :--- | :--- | :---: | :---: |
+| **Valhall Gen 1 (JM)** | `v9` | **Mali-G57**, Mali-G68, Mali-G77, Mali-G78 | `v9` | **Silicon-Verified (Mali-G57 MC2 / MT6789)** |
+| **Bifrost Gen 2/3 (JM)** | `v7` | Mali-G52, Mali-G76 | `v7` | Compiled & bundled in Universal binary |
+| **Bifrost Gen 1 (JM)** | `v6` | Mali-G72, Mali-G51, Mali-G31 | `v6` | Compiled & bundled in Universal binary |
 
 ---
 
 ## Key Engineering Breakthroughs
 
-1. **Reverse-Engineering the `mali_kbase` v11.0 Userspace ABI**
-   Captured live `/dev/mali0` ioctl traffic via `LD_PRELOAD` and validated a standalone bare-metal client (`baremetal/`): 72-byte `base_jd_atom` job submission (`KBASE_IOCTL_JOB_SUBMIT` `0x40108002`, `core_req = 0x4e` for compute/tiler, `0x41` for fragment), `SAME_VA` + `BASE_MEM_COHERENT_LOCAL` (`0x280f`) + executable `0x17` allocations with `MEM_EXEC_INIT`, and the exact 24-byte `KBASE_IOCTL_MEM_IMPORT` (`0xc0188016`, `BASE_MEM_IMPORT_TYPE_UMM = 2`) layout for zero-copy `dma-buf` imports.
-
-2. **Enabling Valhall `v9` JM in Mesa 27 PanVK**
-   Wired `PAN_ARCH == 9` across `jm/panvk_vX_cmd_draw.c` (`MALLOC_VERTEX_JOB` direct and indexed paths), diagnosed and fixed the `TEX_FETCH` zero-read bug by populating the dummy sampler in `driver_set[0]`, and authored GPU-driven OpenCL precomp kernels (`panlib_v9_draw_indirect` and `panlib_v9_draw_indexed_indirect` in `src/panfrost/libpan/draw_helper.cl`) using `PANLIB_BARRIER_JM_SUPPRESS_PREFETCH`.
-
-3. **Cracking MediaTek Gralloc `native_handle_t` for Zero-Copy `AHardwareBuffer`**
-   MediaTek's Gralloc populates `native_handle_t` with `fd[0] = anon_inode:gralloc_extra`, `fd[1] = /dmabuf`, and `fd[2] = /memfd:gralloc_shared_memory`. Patched `vk_android.c`, `panvk_android.c`, and `u_gralloc_fallback.c` to inspect `readlink("/proc/self/fd/<fd>")` and select the actual `/dmabuf` fd with a `DRM_FORMAT_MOD_LINEAR` fallback.
-
-4. **Zero-Layer Built-in GPU BC1–BC7 Decompression**
-   Compiled 7 `spirv-opt -Os` GLSL 450 compute shaders covering **all 16 BCn `VkFormat` values (`131..146`)** — including full 14-mode BC6H HDR (`rgba16f`), full 8-mode BC7 (2-subset/3-subset partitions, p-bits, rotation, dual indices), SRGB mutable views (`MUTABLE_FORMAT_BIT | EXTENDED_USAGE_BIT`), and mipmaps — hooked directly into `vk_android_hal_open()` via `panvk_bcn_builtin.c` (`PANVK_BCN=1|0`).
-
-5. **Zero-Dependency Standalone Android HAL Linking**
-   Replaced `libdrm.so` and debug-only `SPIRV-Tools` / `libc++_shared.so` dependencies via `kbase_standalone_shims.c` (forwarding `drmSyncobj*` to a process-global `_IOC_NR`-dispatched syncobj table in `kbase_kmod.c`), linked directly with `ld.lld` stripping all Termux `RUNPATH`/`RPATH` entries, and linked Disk Shader Cache against stock Android `/system/lib64/libz.so`.
+1. **Reverse-Engineering `mali_kbase` v11.0 Userspace ABI (`kbase_kmod.c`):**
+   Captured and validated the exact 72-byte `base_jd_atom` layout (`jc` at `+0x08`, `atom_number` at `+0x30`, `core_req` at `+0x34`), `SAME_VA | BASE_MEM_COHERENT_LOCAL` (`0x280f`) allocations, `KBASE_IOCTL_MEM_EXEC_INIT` executable VA setup, and the 24-byte `KBASE_IOCTL_MEM_IMPORT` (`0xc0188016`) `dma-buf` import ABI.
+2. **True Async Job Pipelining (`r4`):**
+   Replaced synchronous submit blocking with a per-context background event reader `pthread` (`poll` + 24-byte `base_jd_event_v2` `read`), 255 in-flight atom slots, and process-global sequence syncobjs so `DRM_IOCTL_PANFROST_SUBMIT` returns immediately without stalling CPU command recording.
+3. **Unlocking Valhall `v9` JM Vulkan 1.4.370 & `nullDescriptor` (`r5`):**
+   Solved the `v9` `TEX_FETCH` dummy sampler bug in `driver_set[0]`, implemented GPU-driven `panlib_v9_draw_indirect` / `draw_indexed_indirect` OpenCL precomp kernels, wired Valhall vertex attribute descriptors, and unlocked **Vulkan 1.4.370** + **`VK_EXT_robustness2` (`nullDescriptor`)** on `PAN_ARCH >= 9` (while honestly gating `VK_EXT_sampler_filter_minmax` to `v10+` after silicon testing confirmed `v9` ignores sampler reduction bits).
+4. **SurfaceFlinger `-1` Fence Fix & MediaTek Gralloc Fix:**
+   Fixed Android display black-screens/flicker by draining the present queue in `vk_common_QueueSignalReleaseImageANDROID` and returning `*pNativeFenceFd = -1` (instead of an `eventfd` rejected by `SYNC_IOC_MERGE` with `ENOTTY`), and patched `u_gralloc` / `pick_dmabuf_fd()` to skip MediaTek's `fd[0]` (`anon_inode:gralloc_extra`) and import `fd[1]` (`/dmabuf`).
+5. **Zero-Layer Built-In GPU BC1–BC7 + Compute `CopyImage`/`BlitImage` (`panvk_bcn_builtin.c`):**
+   Hooked directly inside `vk_android_hal_open` to decode all 16 BCn formats (BC1–BC5, 14-mode BC6H HDR, 8-mode BC7, SRGB mutable views, mipmaps with Mip Priority) plus compute-backed `vkCmdCopyImage` and `vkCmdBlitImage` (`NEAREST` & `LINEAR`), `VK_EXT_multi_draw`, and `PARSNIP_SPOOF`.
+6. **Zero-Dependency Standalone Android HAL Linking (`kbase_standalone_shims.c`):**
+   Eliminated `libdrm.so`, `libc++_shared.so`, `libzstd.so`, and all Termux `RPATH` entries so `vulkan.panvk_kbase.so` loads cleanly inside any unprivileged `untrusted_app_27` process.
 
 ---
 
 ## Verified Hardware Benchmarks & Test Matrix
 
-All tests were executed on **Mali-G57 MC2 (`0x90930010` / MediaTek Helio G99 MT6789)** as an **unprivileged Android app (`uid=10358`, `u:r:untrusted_app_27:s0`)** inside a clean environment (`env -i PATH=/system/bin:/vendor/bin`, **no `su`**, **no `LD_LIBRARY_PATH`**, **zero Mali faults in `dmesg`**):
+All tests executed **unprivileged** (`uid=10358`, `env -i PATH=/system/bin:/vendor/bin`, **no `su`**, **no `LD_LIBRARY_PATH`**) on **MediaTek MT6789 (Helio G99) / ARM Mali-G57 MC2 (`0x9093`, `mali_kbase 11.0`)**:
 
-| Verification Suite | Test Case | Result | Measured Output |
-|---|---|---|---|
-| **All-In-One `r3` HAL** (`test_panvk_r3_allinone.c`) | Default `PANVK_BCN=1` / `PANVK_BCN=0` | **PASS** | `textureCompressionBC = TRUE` / `FALSE` |
-| **Built-in BCn on PanVK** | BC1, BC3, BC5, BC6H (HDR), BC7 (M6 & M7) | **ALL PASS** | `failures=0`, bit-exact vs CPU reference |
-| **Standalone BCn Layer** (`vk_bcn_e2e_test.c`) | All 7 families (BC1–BC7) + `BC7_SRGB` + Mip 1 | **ALL PASS** | `16/16` formats advertised, `failures=0` |
-| **Indirect Draw & Dispatch** (`test_panvk_r2_stress.c`) | `DrawIndirect`, `DrawIndexedIndirect`, `DispatchIndirect` | **ALL PASS** | `512/3584` tri, `4096/4096` AFBC quad, `1.002563` FMA |
-| **100-Frame Pipelined AHB Stress** | 3 rotating AHBs, `VkFence` + `VkSemaphore` | **PASS** | **`30.24 ms` total (`0.302 ms/frame`, `3,306.7 FPS`)**, **`VmRSS: 279436 -> 279436 KiB` (`+0 KiB`)** |
-
-### Clean ELF Verification (`readelf -d vulkan.panvk_kbase.so`, `7.8 MiB` stripped)
-
-```text
-0x0000000000000001 (NEEDED)          Shared library: [libhardware.so]
-0x0000000000000001 (NEEDED)          Shared library: [liblog.so]
-0x0000000000000001 (NEEDED)          Shared library: [libnativewindow.so]
-0x0000000000000001 (NEEDED)          Shared library: [libsync.so]
-0x0000000000000001 (NEEDED)          Shared library: [libm.so]
-0x0000000000000001 (NEEDED)          Shared library: [libz.so]
-0x0000000000000001 (NEEDED)          Shared library: [libdl.so]
-0x0000000000000001 (NEEDED)          Shared library: [libc.so]
-0x000000000000000e (SONAME)          Library soname: [vulkan.panvk_kbase.so]
-```
-*(Empty `RUNPATH`/`RPATH`, zero `libdrm.so`, zero `libc++_shared.so`, zero `libzstd.so`.)*
+| Verification Suite | Scope | Result | Measured Output |
+| :--- | :--- | :---: | :--- |
+| **`test_panvk_r5_vk14`** | `apiVersion`, `VK_EXT_robustness2`, `nullDescriptor` GPU read | **PASS** | `API 1.4.370` • `ssbo=0 tex=(0.0,0.0,0.0)` • `0` faults |
+| **`test_panvk_r3_allinone`** | Built-in GPU BC1, BC3, BC5, BC6H HDR, BC7 (M6 & M7) | **PASS** | `failures=0` (bit-exact across all formats) |
+| **`test_panvk_r4_features`** | `PARSNIP_SPOOF=amd`, BCn `CopyImage`, BCn `BlitImage` | **PASS** | `0x1002:0x73df` • Copy `(255,0,0,255)` • Blit `(0,0,255,255)` |
+| **`test_panvk_r2_stress` (Sync)** | `DrawIndirect`, `DrawIndexedIndirect`, `DispatchIndirect`, 100-frame AHB | **PASS** | **`4,020.4 FPS`** (`0.249 ms/f`) • `VmRSS +0 KiB` • `4096/4096` |
+| **`test_panvk_r2_stress` (Async)** | Pipelined non-blocking submit + background event reader, 100-frame AHB | **PASS** | `1,761.3 FPS` (`0.568 ms/f` micro-bench) • `VmRSS +4 KiB` • `0` faults |
+| **ELF `readelf -d` Audit** | `NEEDED`, `SONAME`, `RPATH`/`RUNPATH` | **PASS** | `8.1 MiB` stripped • **8 stock Android libs only** • empty `RPATH` |
 
 ---
 
-## Installation & Runtime Tuning
+## Installation & Runtime Configuration
 
-### 1. Adrenotools Custom Driver (Recommended — All-In-One)
-Import `release/PanVK_Mali_Kbase_Universal_r3.zip` directly in any Adrenotools-compatible Android emulator/frontend (Winlator, Eden, Sudachi, Citron, Vita3K, RPCSX). No external layer or root access is needed.
+### 1. Adrenotools Custom Driver (Recommended)
+1. Download [`Parsnip_Universal_r5.zip`](release/Parsnip_Universal_r5.zip).
+2. Import the `.zip` in your emulator's **GPU Driver Manager** (Winlator / Dolphin / Switch emulators supporting Adrenotools `meta.json`).
+3. Launch your game — `BC1–BC7`, `Vulkan 1.4.370`, `nullDescriptor`, and Async `kbase` are active automatically.
 
-### 2. Standalone BC1–BC7 Layer (For Stock Arm `libGLES_mali.so`)
-Copy `release/libVkLayer_mali_compat.so` (`123 KiB`, `NEEDED`: `liblog.so`, `libdl.so`, `libc.so`) and `release/VkLayer_mali_compat.json` into your Vulkan layer path and enable `VK_LAYER_MALI_compat`.
+### 2. Standalone Vulkan Layer (for Stock Arm `libGLES_mali.so`)
+If you want GPU BC1–BC7 decompression + `VK_EXT_multi_draw` on top of the stock proprietary Mali driver, use [`release/libVkLayer_mali_compat.so`](release/libVkLayer_mali_compat.so) + [`release/VkLayer_mali_compat.json`](release/VkLayer_mali_compat.json) alongside [`release/mali_dfc_best.config`](release/mali_dfc_best.config).
 
-### 3. Stock Driver DFC Profile
-```bash
-export MALI_DEBUG_CONFIG=/path/to/release/mali_dfc_best.config
-```
+### 3. Environment Variables
 
-### Runtime Environment Variables
-
-| Variable | Values | Default | Effect |
-|---|---|---|---|
-| `PANVK_BCN` | `0` / `1` | `1` | Enable or bypass built-in GPU BC1–BC7 + `VK_EXT_multi_draw` wrapper |
-| `PANVK_NOAFBC` | `0` / `1` | `0` | Force linear / disable AFBC compression for debugging game rendering |
-| `PANVK_USE_KBASE` | `0` / `1` | auto | Force `/dev/mali0` kbase backend discovery |
-| `PANVK_DEBUG` | `trace`, `sync`, `noafbc` | unset | Mesa PanVK debug flags (`pandecode` tracing, sync waits, etc.) |
+| Variable | Default | Description |
+| :--- | :---: | :--- |
+| `PANVK_BCN` | `1` | Enable (`1`) or disable (`0`) built-in GPU BC1–BC7 decompression, `CopyImage`/`BlitImage`, and `VK_EXT_multi_draw`. |
+| `PARSNIP_BC_MIP_PRIORITY` | `1` | Process multi-region `vkCmdCopyBufferToImage` uploads from highest `mipLevel` downward (`1` = on, `0` = off). |
+| `PARSNIP_SPOOF` | *(unset)* | Spoof GPU identity for games that blacklist Mali: `amd` (RX 6700 XT), `nvidia` (RTX 3070), or `adreno` (Adreno 740). |
+| `PARSNIP_SYNC_SUBMIT` | `0` | Force synchronous `poll+read` inside `DRM_IOCTL_PANFROST_SUBMIT` (`1`) for debugging or ultra-low-latency micro-benches. |
+| `PANVK_NOAFBC` | `0` | Force linear layout / disable AFBC (`1`) to diagnose texture tiling artifacts. |
+| `PANVK_USE_KBASE` | `1` | Prefer `/dev/mali0` `kbase_kmod` backend over Linux DRM discovery. |
 
 ---
 
 ## Reproducible Build
 
 ```bash
-# 1. Build standalone Universal r3 Android HAL (v6/v7/v9 + Disk Shader Cache + built-in BC1-BC7)
-./patches/build_panvk_android.sh /path/to/mesa ./build_panvk_android /path/to/android_headers
+# 1. Clone Mesa 27.0.0-devel and apply the unified Parsnip r5 patch
+git clone --depth 1 https://gitlab.freedesktop.org/mesa/mesa.git
+cd mesa && git apply ../patches/mesa_panvk_kbase_universal_r5.patch
 
-# 2. Build standalone BC1-BC7 Vulkan compatibility layer
-./layer/build_layer.sh
+# 2. Build universal v6/v7/v9 Android HAL + link standalone zero-dep binary
+bash ../patches/build_panvk_android.sh
 ```
 
 ---
@@ -143,11 +138,27 @@ export MALI_DEBUG_CONFIG=/path/to/release/mali_dfc_best.config
 
 ```text
 Parsnip/
-├── assets/                   # Custom SVG hero banner & architecture diagram
-├── baremetal/                # Standalone /dev/mali0 kbase v11.0 C11 clients
-├── docs/                     # Deep-dive technical architecture & ioctl docs
-├── layer/                    # Standalone pure-C11 BC1-BC7 + multi_draw layer & GLSL shaders
-├── patches/                  # Clean Mesa 27 unified diff, kbase shims, built-in BCn hook, build script
-├── release/                  # Universal r3 Adrenotools zip, standalone layer, DFC config, SHA256SUMS
-└── tests/                    # Unprivileged AHB stress, BC1-BC7 E2E, and full-stack verification tests
+├── assets/         # 2x Retina PNG hero banner & system architecture diagram
+├── baremetal/      # Standalone /dev/mali0 kbase v11.0 hardware tools (zero Vulkan/Mali blobs)
+├── docs/           # Byte-level architecture, IOCTL ABI, and descriptor documentation
+├── layer/          # Standalone Vulkan explicit layer + GLSL 450 BC1–BC7 & blit shaders
+├── patches/        # Unified Mesa 27 r5 patch, kbase_standalone_shims.c, panvk_bcn_builtin.c
+├── release/        # Parsnip_Universal_r5.zip, libVkLayer_mali_compat.so, SHA256SUMS.txt
+└── tests/          # Unprivileged hardware verification & 100-frame AHB stress suites
 ```
+
+---
+
+## Credits & Upstream Attribution
+
+Parsnip stands on the shoulders of the open-source graphics community. Deep thanks to:
+- **Mesa 3D** contributors for the Vulkan runtime, NIR compiler infrastructure, and `vk_android` WSI layer.
+- **Panfrost & PanVK** developers and **Collabora** engineers for reverse-engineering Bifrost and Valhall ISAs, descriptors, and building upstream PanVK.
+
+---
+
+## License, Copyright & Legal Notice
+
+- **Copyright © 2026 Ammar Ashraf (`playboiammav`).** All original code, patches, shaders, shims, tooling, and documentation in this repository are licensed under the **[MIT License](LICENSE)** (`SPDX-License-Identifier: MIT`).
+- **Clean-Room Open-Source Declaration:** Parsnip contains zero proprietary Arm, MediaTek, or vendor binaries. All `mali_kbase` v11.0 interactions were derived from public Linux kernel interfaces and clean-room interoperability research.
+- **Trademark Disclaimer:** ARM, Mali, Bifrost, and Valhall are registered trademarks of Arm Limited. Vulkan is a registered trademark of the Khronos Group Inc. Android is a trademark of Google LLC. MediaTek is a trademark of MediaTek Inc. This project is independent and not affiliated with or endorsed by any of these organizations.

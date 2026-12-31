@@ -1,4 +1,8 @@
 /*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Ammar Ashraf (playboiammav)
+ */
+/*
  * Built-in GPU BC1-BC7 Decompression & VK_EXT_multi_draw Engine for PanVK-on-kbase.
  * Hooks directly into Mesa's Android HAL HMI (vk_android_hal_open) when
  * PANVK_BCN is unset or != "0".
@@ -23,6 +27,7 @@
 #include "bcn_shaders/bc5_decode_spv.h"
 #include "bcn_shaders/bc6h_decode_spv.h"
 #include "bcn_shaders/bc7_decode_spv.h"
+#include "bcn_shaders/bcn_blit_spv.h"
 
 #define MAX_INSTANCES 64
 #define MAX_DEVICES 64
@@ -132,6 +137,12 @@ typedef struct {
 } BCnPushConstants;
 
 typedef struct {
+    int32_t src_x0, src_y0, src_dx, src_dy;
+    int32_t dst_x0, dst_y0, dst_w, dst_h;
+    uint32_t filter_linear;
+} BCnBlitPushConstants;
+
+typedef struct {
     void* key;
     PFN_vkGetInstanceProcAddr next_gipa;
     PFN_vkGetDeviceProcAddr next_gdpa_inst;
@@ -141,6 +152,7 @@ typedef struct {
     PFN_vkGetPhysicalDeviceFeatures get_phys_features;
     PFN_vkGetPhysicalDeviceFeatures2 get_phys_features2;
     PFN_vkGetPhysicalDeviceFeatures2KHR get_phys_features2_khr;
+    PFN_vkGetPhysicalDeviceProperties get_phys_props;
     PFN_vkGetPhysicalDeviceProperties2 get_phys_props2;
     PFN_vkGetPhysicalDeviceProperties2KHR get_phys_props2_khr;
     PFN_vkGetPhysicalDeviceFormatProperties get_phys_fmt_props;
@@ -180,6 +192,12 @@ typedef struct {
     PFN_vkCmdCopyBufferToImage cmd_copy_buf_to_img;
     PFN_vkCmdCopyBufferToImage2 cmd_copy_buf_to_img2;
     PFN_vkCmdCopyBufferToImage2KHR cmd_copy_buf_to_img2_khr;
+    PFN_vkCmdCopyImage cmd_copy_image;
+    PFN_vkCmdCopyImage2 cmd_copy_image2;
+    PFN_vkCmdCopyImage2KHR cmd_copy_image2_khr;
+    PFN_vkCmdBlitImage cmd_blit_image;
+    PFN_vkCmdBlitImage2 cmd_blit_image2;
+    PFN_vkCmdBlitImage2KHR cmd_blit_image2_khr;
 
     bool bcn_shared_init;
     bool bcn_shared_ok;
@@ -189,6 +207,12 @@ typedef struct {
     bool fam_init_done[BCN_FAMILY_COUNT];
     VkShaderModule fam_sm[BCN_FAMILY_COUNT];
     VkPipeline fam_pipe[BCN_FAMILY_COUNT];
+
+    bool blit_init_done;
+    VkDescriptorSetLayout blit_dsl;
+    VkPipelineLayout blit_pl;
+    VkShaderModule blit_sm;
+    VkPipeline blit_pipe;
 } DeviceData;
 
 typedef struct {
@@ -458,6 +482,10 @@ static VKAPI_ATTR void VKAPI_CALL bcn_DestroyDevice(VkDevice device, const VkAll
             if (dev.fam_pipe[f] && dev.destroy_pipeline) dev.destroy_pipeline(device, dev.fam_pipe[f], NULL);
             if (dev.fam_sm[f] && dev.destroy_shader_module) dev.destroy_shader_module(device, dev.fam_sm[f], NULL);
         }
+        if (dev.blit_pipe && dev.destroy_pipeline) dev.destroy_pipeline(device, dev.blit_pipe, NULL);
+        if (dev.blit_sm && dev.destroy_shader_module) dev.destroy_shader_module(device, dev.blit_sm, NULL);
+        if (dev.blit_pl && dev.destroy_pl) dev.destroy_pl(device, dev.blit_pl, NULL);
+        if (dev.blit_dsl && dev.destroy_dsl) dev.destroy_dsl(device, dev.blit_dsl, NULL);
         if (dev.bcn_dpool && dev.destroy_dpool) dev.destroy_dpool(device, dev.bcn_dpool, NULL);
         if (dev.bcn_pl && dev.destroy_pl) dev.destroy_pl(device, dev.bcn_pl, NULL);
         if (dev.bcn_dsl && dev.destroy_dsl) dev.destroy_dsl(device, dev.bcn_dsl, NULL);
@@ -485,12 +513,20 @@ static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateImage(
     if (ci && get_bcn_format_info(ci->format, &info)) {
         VkImageCreateInfo mod = *ci;
         mod.format = info.backing_format;
-        mod.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+        mod.usage |= VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         if (info.needs_mutable)
             mod.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
         VkResult res = dev.create_image(device, &mod, alloc, img);
         if (res == VK_SUCCESS && img && *img) track_image(device, *img, ci->format, &info);
         return res;
+    }
+    if (ci && (ci->usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) &&
+        (ci->format == VK_FORMAT_R8G8B8A8_UNORM || ci->format == VK_FORMAT_R8G8B8A8_SRGB)) {
+        VkImageCreateInfo mod = *ci;
+        mod.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+        if (ci->format == VK_FORMAT_R8G8B8A8_SRGB)
+            mod.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
+        return dev.create_image(device, &mod, alloc, img);
     }
     return dev.create_image(device, ci, alloc, img);
 }
@@ -596,6 +632,11 @@ static void dispatch_region(VkCommandBuffer cmd, DeviceData* dev, const TrackedB
     }
 }
 
+static bool mip_priority_enabled(void) {
+    const char* env = getenv("PARSNIP_BC_MIP_PRIORITY");
+    return !(env && env[0] == '0');
+}
+
 static VKAPI_ATTR void VKAPI_CALL bcn_CmdCopyBufferToImage(
     VkCommandBuffer cmd, VkBuffer srcBuffer, VkImage dstImage, VkImageLayout dstLayout,
     uint32_t regionCount, const VkBufferImageCopy* pRegions) {
@@ -607,6 +648,22 @@ static VKAPI_ATTR void VKAPI_CALL bcn_CmdCopyBufferToImage(
         return;
     }
     if (!ensure_pipeline(dev.key, img.fmt_info.family, &dev)) return;
+    if (regionCount > 1 && regionCount <= 64 && mip_priority_enabled()) {
+        uint32_t order[64];
+        for (uint32_t i = 0; i < regionCount; ++i) order[i] = i;
+        /* Sort descending by mipLevel so highest/smallest mips decode first */
+        for (uint32_t i = 0; i < regionCount; ++i) {
+            for (uint32_t j = i + 1; j < regionCount; ++j) {
+                if (pRegions[order[j]].imageSubresource.mipLevel >
+                    pRegions[order[i]].imageSubresource.mipLevel) {
+                    uint32_t tmp = order[i]; order[i] = order[j]; order[j] = tmp;
+                }
+            }
+        }
+        for (uint32_t i = 0; i < regionCount; ++i)
+            dispatch_region(cmd, &dev, &img, srcBuffer, dstLayout, &pRegions[order[i]]);
+        return;
+    }
     for (uint32_t r = 0; r < regionCount; ++r) dispatch_region(cmd, &dev, &img, srcBuffer, dstLayout, &pRegions[r]);
 }
 
@@ -622,11 +679,204 @@ static VKAPI_ATTR void VKAPI_CALL bcn_CmdCopyBufferToImage2(
         return;
     }
     if (!ensure_pipeline(dev.key, img.fmt_info.family, &dev)) return;
-    for (uint32_t r = 0; r < info->regionCount; ++r) {
+    uint32_t n = info->regionCount;
+    if (n > 1 && n <= 64 && mip_priority_enabled()) {
+        uint32_t order[64];
+        for (uint32_t i = 0; i < n; ++i) order[i] = i;
+        for (uint32_t i = 0; i < n; ++i) {
+            for (uint32_t j = i + 1; j < n; ++j) {
+                if (info->pRegions[order[j]].imageSubresource.mipLevel >
+                    info->pRegions[order[i]].imageSubresource.mipLevel) {
+                    uint32_t tmp = order[i]; order[i] = order[j]; order[j] = tmp;
+                }
+            }
+        }
+        for (uint32_t i = 0; i < n; ++i) {
+            const VkBufferImageCopy2* r2 = &info->pRegions[order[i]];
+            VkBufferImageCopy r1 = { r2->bufferOffset, r2->bufferRowLength, r2->bufferImageHeight, r2->imageSubresource, r2->imageOffset, r2->imageExtent };
+            dispatch_region(cmd, &dev, &img, info->srcBuffer, info->dstImageLayout, &r1);
+        }
+        return;
+    }
+    for (uint32_t r = 0; r < n; ++r) {
         const VkBufferImageCopy2* r2 = &info->pRegions[r];
         VkBufferImageCopy r1 = { r2->bufferOffset, r2->bufferRowLength, r2->bufferImageHeight, r2->imageSubresource, r2->imageOffset, r2->imageExtent };
         dispatch_region(cmd, &dev, &img, info->srcBuffer, info->dstImageLayout, &r1);
     }
+}
+
+static VKAPI_ATTR void VKAPI_CALL bcn_CmdCopyImage(
+    VkCommandBuffer cmd, VkImage srcImage, VkImageLayout srcLayout,
+    VkImage dstImage, VkImageLayout dstLayout, uint32_t regionCount, const VkImageCopy* pRegions) {
+    DeviceData dev;
+    if (!get_dev(cmd, &dev) || !dev.cmd_copy_image) return;
+    /* Tracked BCn images are backed by uncompressed Mali images with matching
+     * texel dimensions, so image-to-image copies operate directly on the decoded
+     * backing images across all mip levels & array layers. */
+    dev.cmd_copy_image(cmd, srcImage, srcLayout, dstImage, dstLayout, regionCount, pRegions);
+}
+
+static VKAPI_ATTR void VKAPI_CALL bcn_CmdCopyImage2(
+    VkCommandBuffer cmd, const VkCopyImageInfo2* pCopyImageInfo) {
+    DeviceData dev;
+    if (!get_dev(cmd, &dev)) return;
+    if (dev.cmd_copy_image2) dev.cmd_copy_image2(cmd, pCopyImageInfo);
+    else if (dev.cmd_copy_image2_khr) dev.cmd_copy_image2_khr(cmd, pCopyImageInfo);
+}
+
+static bool ensure_blit_pipeline(void* dk, DeviceData* out_dev) {
+    if (!ensure_pipeline(dk, BCN_FAMILY_BC1, out_dev)) return false;
+    pthread_mutex_lock(&g_mutex);
+    DeviceData* slot = get_dev_slot_locked(dk);
+    if (!slot) { pthread_mutex_unlock(&g_mutex); return false; }
+    if (slot->blit_init_done) {
+        *out_dev = *slot;
+        bool ok = slot->blit_pipe != VK_NULL_HANDLE;
+        pthread_mutex_unlock(&g_mutex);
+        return ok;
+    }
+    DeviceData dev = *slot;
+    pthread_mutex_unlock(&g_mutex);
+
+    VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
+    VkPipelineLayout pl = VK_NULL_HANDLE;
+    VkShaderModule sm = VK_NULL_HANDLE;
+    VkPipeline pipe = VK_NULL_HANDLE;
+
+    VkDescriptorSetLayoutBinding b[2] = {
+        { .binding = 0, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT },
+        { .binding = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT },
+    };
+    VkDescriptorSetLayoutCreateInfo dslci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 2, .pBindings = b };
+    VkPushConstantRange pcr = { .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT, .offset = 0, .size = sizeof(BCnBlitPushConstants) };
+    VkPipelineLayoutCreateInfo plci = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pcr };
+    VkShaderModuleCreateInfo smci = { .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof(g_bcn_blit_spv), .pCode = g_bcn_blit_spv };
+
+    if (dev.create_dsl(dev.device, &dslci, NULL, &dsl) == VK_SUCCESS &&
+        dev.create_pl(dev.device, &plci, NULL, &pl) == VK_SUCCESS &&
+        dev.create_shader_module(dev.device, &smci, NULL, &sm) == VK_SUCCESS) {
+        VkComputePipelineCreateInfo cpci = {
+            .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+            .stage = { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = sm, .pName = "main" },
+            .layout = pl,
+        };
+        dev.create_compute_pipelines(dev.device, VK_NULL_HANDLE, 1, &cpci, NULL, &pipe);
+    }
+
+    pthread_mutex_lock(&g_mutex);
+    slot = get_dev_slot_locked(dk);
+    if (slot && !slot->blit_init_done) {
+        slot->blit_init_done = true;
+        slot->blit_dsl = dsl; slot->blit_pl = pl; slot->blit_sm = sm; slot->blit_pipe = pipe;
+    }
+    if (slot) *out_dev = *slot;
+    pthread_mutex_unlock(&g_mutex);
+    return pipe != VK_NULL_HANDLE;
+}
+
+static void dispatch_bcn_blit(
+    VkCommandBuffer cmd, DeviceData* dev,
+    VkImage srcImage, VkImageLayout srcLayout,
+    VkImage dstImage, VkImageLayout dstLayout,
+    const VkImageBlit* reg, VkFilter filter) {
+    int32_t dx0 = reg->dstOffsets[0].x, dx1 = reg->dstOffsets[1].x;
+    int32_t dy0 = reg->dstOffsets[0].y, dy1 = reg->dstOffsets[1].y;
+    int32_t sx0 = reg->srcOffsets[0].x, sx1 = reg->srcOffsets[1].x;
+    int32_t sy0 = reg->srcOffsets[0].y, sy1 = reg->srcOffsets[1].y;
+    int32_t dw = dx1 - dx0, dh = dy1 - dy0;
+    if (dw <= 0 || dh <= 0) return;
+
+    uint32_t layers = reg->srcSubresource.layerCount ? reg->srcSubresource.layerCount : 1;
+    for (uint32_t l = 0; l < layers; ++l) {
+        VkImageViewCreateInfo svci = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+            .image = srcImage, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = VK_FORMAT_R8G8B8A8_UNORM,
+            .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, reg->srcSubresource.mipLevel, 1, reg->srcSubresource.baseArrayLayer + l, 1 },
+        };
+        VkImageViewCreateInfo dvci = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+            .image = dstImage, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = VK_FORMAT_R8G8B8A8_UNORM,
+            .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, reg->dstSubresource.mipLevel, 1, reg->dstSubresource.baseArrayLayer + l, 1 },
+        };
+        VkImageView sv = VK_NULL_HANDLE, dv = VK_NULL_HANDLE;
+        if (dev->create_image_view(dev->device, &svci, NULL, &sv) != VK_SUCCESS ||
+            dev->create_image_view(dev->device, &dvci, NULL, &dv) != VK_SUCCESS) {
+            continue;
+        }
+
+        VkDescriptorSetAllocateInfo dsai = {
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+            .descriptorPool = dev->bcn_dpool, .descriptorSetCount = 1, .pSetLayouts = &dev->blit_dsl,
+        };
+        VkDescriptorSet dset = VK_NULL_HANDLE;
+        if (dev->alloc_dsets(dev->device, &dsai, &dset) != VK_SUCCESS) continue;
+
+        VkDescriptorImageInfo sii = { VK_NULL_HANDLE, sv, VK_IMAGE_LAYOUT_GENERAL };
+        VkDescriptorImageInfo dii = { VK_NULL_HANDLE, dv, VK_IMAGE_LAYOUT_GENERAL };
+        VkWriteDescriptorSet w[2] = {
+            { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = dset, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &sii },
+            { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = dset, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &dii },
+        };
+        dev->update_dsets(dev->device, 2, w, 0, NULL);
+
+        VkImageMemoryBarrier b[2] = {
+            { .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_SHADER_READ_BIT, .oldLayout = srcLayout, .newLayout = VK_IMAGE_LAYOUT_GENERAL, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = srcImage, .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, reg->srcSubresource.mipLevel, 1, reg->srcSubresource.baseArrayLayer + l, 1 } },
+            { .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .oldLayout = dstLayout, .newLayout = VK_IMAGE_LAYOUT_GENERAL, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = dstImage, .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, reg->dstSubresource.mipLevel, 1, reg->dstSubresource.baseArrayLayer + l, 1 } },
+        };
+        dev->cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, NULL, 0, NULL, 2, b);
+
+        dev->cmd_bind_pipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, dev->blit_pipe);
+        dev->cmd_bind_dsets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, dev->blit_pl, 0, 1, &dset, 0, NULL);
+
+        BCnBlitPushConstants pc = { sx0, sy0, sx1 - sx0, sy1 - sy0, dx0, dy0, dw, dh, (filter == VK_FILTER_LINEAR) ? 1u : 0u };
+        dev->cmd_push_constants(cmd, dev->blit_pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+        dev->cmd_dispatch(cmd, ((uint32_t)dw + 7u) / 8u, ((uint32_t)dh + 7u) / 8u, 1);
+
+        b[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT; b[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
+        b[0].oldLayout = VK_IMAGE_LAYOUT_GENERAL; b[0].newLayout = srcLayout;
+        b[1].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT; b[1].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
+        b[1].oldLayout = VK_IMAGE_LAYOUT_GENERAL; b[1].newLayout = dstLayout;
+        dev->cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 2, b);
+    }
+}
+
+static VKAPI_ATTR void VKAPI_CALL bcn_CmdBlitImage(
+    VkCommandBuffer cmd, VkImage srcImage, VkImageLayout srcLayout,
+    VkImage dstImage, VkImageLayout dstLayout, uint32_t regionCount,
+    const VkImageBlit* pRegions, VkFilter filter) {
+    DeviceData dev;
+    if (!get_dev(cmd, &dev)) return;
+    TrackedBCnImage si, di;
+    bool src_bc = find_tracked(dev.key, srcImage, &si);
+    bool dst_bc = find_tracked(dev.key, dstImage, &di);
+    if ((src_bc || dst_bc) && ensure_blit_pipeline(dev.key, &dev)) {
+        for (uint32_t r = 0; r < regionCount; ++r)
+            dispatch_bcn_blit(cmd, &dev, srcImage, srcLayout, dstImage, dstLayout, &pRegions[r], filter);
+        return;
+    }
+    if (dev.cmd_blit_image)
+        dev.cmd_blit_image(cmd, srcImage, srcLayout, dstImage, dstLayout, regionCount, pRegions, filter);
+}
+
+static VKAPI_ATTR void VKAPI_CALL bcn_CmdBlitImage2(
+    VkCommandBuffer cmd, const VkBlitImageInfo2* pBlitImageInfo) {
+    if (!pBlitImageInfo) return;
+    DeviceData dev;
+    if (!get_dev(cmd, &dev)) return;
+    TrackedBCnImage si, di;
+    bool src_bc = find_tracked(dev.key, pBlitImageInfo->srcImage, &si);
+    bool dst_bc = find_tracked(dev.key, pBlitImageInfo->dstImage, &di);
+    if ((src_bc || dst_bc) && ensure_blit_pipeline(dev.key, &dev)) {
+        for (uint32_t r = 0; r < pBlitImageInfo->regionCount; ++r) {
+            const VkImageBlit2* r2 = &pBlitImageInfo->pRegions[r];
+            VkImageBlit r1 = { r2->srcSubresource, { r2->srcOffsets[0], r2->srcOffsets[1] }, r2->dstSubresource, { r2->dstOffsets[0], r2->dstOffsets[1] } };
+            dispatch_bcn_blit(cmd, &dev, pBlitImageInfo->srcImage, pBlitImageInfo->srcImageLayout,
+                              pBlitImageInfo->dstImage, pBlitImageInfo->dstImageLayout, &r1, pBlitImageInfo->filter);
+        }
+        return;
+    }
+    if (dev.cmd_blit_image2) dev.cmd_blit_image2(cmd, pBlitImageInfo);
+    else if (dev.cmd_blit_image2_khr) dev.cmd_blit_image2_khr(cmd, pBlitImageInfo);
 }
 
 static VKAPI_ATTR void VKAPI_CALL bcn_CmdDrawMultiEXT(
@@ -667,6 +917,12 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL bcn_GetDeviceProcAddr(VkDevice d
     if (strcmp(pName, "vkCmdCopyBufferToImage") == 0) return (PFN_vkVoidFunction)bcn_CmdCopyBufferToImage;
     if (strcmp(pName, "vkCmdCopyBufferToImage2") == 0 || strcmp(pName, "vkCmdCopyBufferToImage2KHR") == 0)
         return (PFN_vkVoidFunction)bcn_CmdCopyBufferToImage2;
+    if (strcmp(pName, "vkCmdCopyImage") == 0) return (PFN_vkVoidFunction)bcn_CmdCopyImage;
+    if (strcmp(pName, "vkCmdCopyImage2") == 0 || strcmp(pName, "vkCmdCopyImage2KHR") == 0)
+        return (PFN_vkVoidFunction)bcn_CmdCopyImage2;
+    if (strcmp(pName, "vkCmdBlitImage") == 0) return (PFN_vkVoidFunction)bcn_CmdBlitImage;
+    if (strcmp(pName, "vkCmdBlitImage2") == 0 || strcmp(pName, "vkCmdBlitImage2KHR") == 0)
+        return (PFN_vkVoidFunction)bcn_CmdBlitImage2;
     if (strcmp(pName, "vkCmdDrawMultiEXT") == 0) return (PFN_vkVoidFunction)bcn_CmdDrawMultiEXT;
     if (strcmp(pName, "vkCmdDrawMultiIndexedEXT") == 0) return (PFN_vkVoidFunction)bcn_CmdDrawMultiIndexedEXT;
     DeviceData dev;
@@ -685,8 +941,31 @@ static void patch_f2(VkPhysicalDeviceFeatures2* f2) {
     }
 }
 
+static void apply_parsnip_spoof(VkPhysicalDeviceProperties* p) {
+    if (!p) return;
+    const char* spoof = getenv("PARSNIP_SPOOF");
+    if (!spoof || !spoof[0]) return;
+    if (strcasecmp(spoof, "amd") == 0) {
+        p->vendorID = 0x1002;
+        p->deviceID = 0x73DF;
+        strncpy(p->deviceName, "AMD Radeon RX 6700 XT (Parsnip)", VK_MAX_PHYSICAL_DEVICE_NAME_SIZE - 1);
+        p->deviceName[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE - 1] = '\0';
+    } else if (strcasecmp(spoof, "nvidia") == 0) {
+        p->vendorID = 0x10DE;
+        p->deviceID = 0x2484;
+        strncpy(p->deviceName, "NVIDIA GeForce RTX 3070 (Parsnip)", VK_MAX_PHYSICAL_DEVICE_NAME_SIZE - 1);
+        p->deviceName[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE - 1] = '\0';
+    } else if (strcasecmp(spoof, "adreno") == 0) {
+        p->vendorID = 0x5143;
+        p->deviceID = 0x07400001;
+        strncpy(p->deviceName, "Adreno (TM) 740 (Parsnip)", VK_MAX_PHYSICAL_DEVICE_NAME_SIZE - 1);
+        p->deviceName[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE - 1] = '\0';
+    }
+}
+
 static void patch_p2(VkPhysicalDeviceProperties2* p2) {
     if (!p2) return;
+    apply_parsnip_spoof(&p2->properties);
     for (VkBaseOutStructure* n = (VkBaseOutStructure*)p2->pNext; n; n = n->pNext) {
         if (n->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTI_DRAW_PROPERTIES_EXT) {
             VkPhysicalDeviceMultiDrawPropertiesEXT* md = (VkPhysicalDeviceMultiDrawPropertiesEXT*)n;
@@ -749,6 +1028,12 @@ static VKAPI_ATTR void VKAPI_CALL bcn_GetPhysicalDeviceFeatures2(VkPhysicalDevic
     InstanceData inst;
     if (get_inst(phys, &inst) && inst.get_phys_features2) inst.get_phys_features2(phys, f);
     patch_f2(f);
+}
+
+static VKAPI_ATTR void VKAPI_CALL bcn_GetPhysicalDeviceProperties(VkPhysicalDevice phys, VkPhysicalDeviceProperties* p) {
+    InstanceData inst;
+    if (get_inst(phys, &inst) && inst.get_phys_props) inst.get_phys_props(phys, p);
+    apply_parsnip_spoof(p);
 }
 
 static VKAPI_ATTR void VKAPI_CALL bcn_GetPhysicalDeviceProperties2(VkPhysicalDevice phys, VkPhysicalDeviceProperties2* p) {
@@ -841,6 +1126,12 @@ static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateDevice(
         dev.cmd_copy_buf_to_img = (PFN_vkCmdCopyBufferToImage)gdpa(d, "vkCmdCopyBufferToImage");
         dev.cmd_copy_buf_to_img2 = (PFN_vkCmdCopyBufferToImage2)gdpa(d, "vkCmdCopyBufferToImage2");
         dev.cmd_copy_buf_to_img2_khr = (PFN_vkCmdCopyBufferToImage2KHR)gdpa(d, "vkCmdCopyBufferToImage2KHR");
+        dev.cmd_copy_image = (PFN_vkCmdCopyImage)gdpa(d, "vkCmdCopyImage");
+        dev.cmd_copy_image2 = (PFN_vkCmdCopyImage2)gdpa(d, "vkCmdCopyImage2");
+        dev.cmd_copy_image2_khr = (PFN_vkCmdCopyImage2KHR)gdpa(d, "vkCmdCopyImage2KHR");
+        dev.cmd_blit_image = (PFN_vkCmdBlitImage)gdpa(d, "vkCmdBlitImage");
+        dev.cmd_blit_image2 = (PFN_vkCmdBlitImage2)gdpa(d, "vkCmdBlitImage2");
+        dev.cmd_blit_image2_khr = (PFN_vkCmdBlitImage2KHR)gdpa(d, "vkCmdBlitImage2KHR");
         store_dev(&dev);
     }
     return res;
@@ -863,6 +1154,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateInstance(
         d.get_phys_features = (PFN_vkGetPhysicalDeviceFeatures)g_real_gipa(inst, "vkGetPhysicalDeviceFeatures");
         d.get_phys_features2 = (PFN_vkGetPhysicalDeviceFeatures2)g_real_gipa(inst, "vkGetPhysicalDeviceFeatures2");
         d.get_phys_features2_khr = (PFN_vkGetPhysicalDeviceFeatures2KHR)g_real_gipa(inst, "vkGetPhysicalDeviceFeatures2KHR");
+        d.get_phys_props = (PFN_vkGetPhysicalDeviceProperties)g_real_gipa(inst, "vkGetPhysicalDeviceProperties");
         d.get_phys_props2 = (PFN_vkGetPhysicalDeviceProperties2)g_real_gipa(inst, "vkGetPhysicalDeviceProperties2");
         d.get_phys_props2_khr = (PFN_vkGetPhysicalDeviceProperties2KHR)g_real_gipa(inst, "vkGetPhysicalDeviceProperties2KHR");
         d.get_phys_fmt_props = (PFN_vkGetPhysicalDeviceFormatProperties)g_real_gipa(inst, "vkGetPhysicalDeviceFormatProperties");
@@ -891,6 +1183,7 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL bcn_GetInstanceProcAddr(VkInstan
     if (strcmp(pName, "vkGetPhysicalDeviceFeatures") == 0) return (PFN_vkVoidFunction)bcn_GetPhysicalDeviceFeatures;
     if (strcmp(pName, "vkGetPhysicalDeviceFeatures2") == 0 || strcmp(pName, "vkGetPhysicalDeviceFeatures2KHR") == 0)
         return (PFN_vkVoidFunction)bcn_GetPhysicalDeviceFeatures2;
+    if (strcmp(pName, "vkGetPhysicalDeviceProperties") == 0) return (PFN_vkVoidFunction)bcn_GetPhysicalDeviceProperties;
     if (strcmp(pName, "vkGetPhysicalDeviceProperties2") == 0 || strcmp(pName, "vkGetPhysicalDeviceProperties2KHR") == 0)
         return (PFN_vkVoidFunction)bcn_GetPhysicalDeviceProperties2;
     if (strcmp(pName, "vkGetPhysicalDeviceFormatProperties") == 0) return (PFN_vkVoidFunction)bcn_GetPhysicalDeviceFormatProperties;
@@ -905,6 +1198,12 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL bcn_GetInstanceProcAddr(VkInstan
     if (strcmp(pName, "vkCmdCopyBufferToImage") == 0) return (PFN_vkVoidFunction)bcn_CmdCopyBufferToImage;
     if (strcmp(pName, "vkCmdCopyBufferToImage2") == 0 || strcmp(pName, "vkCmdCopyBufferToImage2KHR") == 0)
         return (PFN_vkVoidFunction)bcn_CmdCopyBufferToImage2;
+    if (strcmp(pName, "vkCmdCopyImage") == 0) return (PFN_vkVoidFunction)bcn_CmdCopyImage;
+    if (strcmp(pName, "vkCmdCopyImage2") == 0 || strcmp(pName, "vkCmdCopyImage2KHR") == 0)
+        return (PFN_vkVoidFunction)bcn_CmdCopyImage2;
+    if (strcmp(pName, "vkCmdBlitImage") == 0) return (PFN_vkVoidFunction)bcn_CmdBlitImage;
+    if (strcmp(pName, "vkCmdBlitImage2") == 0 || strcmp(pName, "vkCmdBlitImage2KHR") == 0)
+        return (PFN_vkVoidFunction)bcn_CmdBlitImage2;
     if (strcmp(pName, "vkCmdDrawMultiEXT") == 0) return (PFN_vkVoidFunction)bcn_CmdDrawMultiEXT;
     if (strcmp(pName, "vkCmdDrawMultiIndexedEXT") == 0) return (PFN_vkVoidFunction)bcn_CmdDrawMultiIndexedEXT;
     return g_real_gipa ? g_real_gipa(inst, pName) : NULL;

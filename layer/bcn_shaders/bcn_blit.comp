@@ -1,0 +1,51 @@
+#version 450
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Ammar Ashraf (playboiammav)
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, rgba8) readonly uniform image2D srcImg;
+layout(set = 0, binding = 1, rgba8) writeonly uniform image2D dstImg;
+
+layout(push_constant) uniform PC {
+    int src_x0;
+    int src_y0;
+    int src_dx;
+    int src_dy;
+    int dst_x0;
+    int dst_y0;
+    int dst_w;
+    int dst_h;
+    uint filter_linear;
+} pc;
+
+void main() {
+    int lx = int(gl_GlobalInvocationID.x);
+    int ly = int(gl_GlobalInvocationID.y);
+    if (lx >= pc.dst_w || ly >= pc.dst_h) return;
+
+    float u = (float(lx) + 0.5) / float(pc.dst_w);
+    float v = (float(ly) + 0.5) / float(pc.dst_h);
+    float sx = float(pc.src_x0) + u * float(pc.src_dx);
+    float sy = float(pc.src_y0) + v * float(pc.src_dy);
+
+    ivec2 sdim = imageSize(srcImg);
+    vec4 col;
+    if (pc.filter_linear == 0u) {
+        ivec2 sc = clamp(ivec2(floor(sx), floor(sy)), ivec2(0), sdim - ivec2(1));
+        col = imageLoad(srcImg, sc);
+    } else {
+        float fx = sx - 0.5;
+        float fy = sy - 0.5;
+        ivec2 p0 = ivec2(floor(fx), floor(fy));
+        vec2 f = vec2(fx - float(p0.x), fy - float(p0.y));
+        ivec2 c00 = clamp(p0, ivec2(0), sdim - ivec2(1));
+        ivec2 c10 = clamp(p0 + ivec2(1, 0), ivec2(0), sdim - ivec2(1));
+        ivec2 c01 = clamp(p0 + ivec2(0, 1), ivec2(0), sdim - ivec2(1));
+        ivec2 c11 = clamp(p0 + ivec2(1, 1), ivec2(0), sdim - ivec2(1));
+        vec4 top = mix(imageLoad(srcImg, c00), imageLoad(srcImg, c10), f.x);
+        vec4 bot = mix(imageLoad(srcImg, c01), imageLoad(srcImg, c11), f.x);
+        col = mix(top, bot, f.y);
+    }
+
+    imageStore(dstImg, ivec2(pc.dst_x0 + lx, pc.dst_y0 + ly), col);
+}
