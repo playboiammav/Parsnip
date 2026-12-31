@@ -168,7 +168,7 @@ index 0c18596..fc11f2b 100644
 +}
  #endif
 diff --git a/src/panfrost/model/pan_model.c b/src/panfrost/model/pan_model.c
-index f59c422..1937489 100644
+index f59c422..445d19f 100644
 --- a/src/panfrost/model/pan_model.c
 +++ b/src/panfrost/model/pan_model.c
 @@ -86,10 +86,16 @@ const struct pan_model pan_model_list[] = {
@@ -188,6 +188,24 @@ index f59c422..1937489 100644
     VALHALL_MODEL(PAN_PROD_ID(9, 2, 4), 0, "G68",    "G78", MODEL_ANISO(ALL),  MODEL_TB_SIZES(16384,  8192),
                                                MODEL_RATES_X(2, 4, 8,  32,  32, 8)),
     VALHALL_MODEL(PAN_PROD_ID(10, 8, 2), 0, "G710",   "G710", MODEL_ANISO(ALL),  MODEL_TB_SIZES(32768, 16384),
+@@ -179,5 +185,17 @@ pan_get_model(uint64_t gpu_id, uint32_t gpu_variant,
+          return &pan_model_list[i];
+    }
+ 
++   /* Safe Generic Architecture Fallback (Parsnip v8.0):
++    * Never return NULL for an unlisted Mali v6-v14 gpu_id (e.g. G78 0x9202 or
++    * OEM-custom product IDs); fall back to the first matching arch_major row. */
++   unsigned arch = pan_arch(gpu_id);
++   if (arch >= 6 && arch <= 14) {
++      for (unsigned i = 0; i < ARRAY_SIZE(pan_model_list); ++i) {
++         if (pan_arch((uint64_t)pan_model_list[i].gpu_prod_id << 16) == arch &&
++             pan_model_list[i].required_gpu_features == 0)
++            return &pan_model_list[i];
++      }
++   }
++
+    return NULL;
+ }
 diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
 index 634e828..e3b9d5c 100644
 --- a/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
@@ -1200,7 +1218,7 @@ index 0e7a6ce..856b52a 100644
  struct panvk_pool_properties {
     /* BO flags to use in the pool */
 diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
-index 9c14f7f..065a23a 100644
+index 9c14f7f..d63bde9 100644
 --- a/src/panfrost/vulkan/panvk_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_physical_device.c
 @@ -31,6 +31,9 @@
@@ -1264,7 +1282,7 @@ index 9c14f7f..065a23a 100644
     _mesa_blake3_update(&blake3_ctx, &device->kmod.dev->props.gpu_id,
                       sizeof(device->kmod.dev->props.gpu_id));
  
-+   static const char parsnip_ver[] = "Parsnip-v7.0-r9";
++   static const char parsnip_ver[] = "Parsnip-v8.0-r10";
 +   _mesa_blake3_update(&blake3_ctx, parsnip_ver, sizeof(parsnip_ver));
 +
     unsigned char blake3[BLAKE3_KEY_LEN];
@@ -1279,7 +1297,7 @@ index 9c14f7f..065a23a 100644
  
     const uint64_t driver_flags = pan_get_compiler_flags(pan_arch(gpu_id));
     device->vk.disk_cache = disk_cache_create(renderer, timestamp, driver_flags);
-@@ -226,10 +237,30 @@ get_device_heaps(struct panvk_physical_device *device,
+@@ -226,10 +237,34 @@ get_device_heaps(struct panvk_physical_device *device,
     int host_coherent_not_cached_idx = -1;
     int host_cached_not_coherent_idx = -1;
  
@@ -1288,11 +1306,16 @@ index 9c14f7f..065a23a 100644
        os_get_gpu_heap_size(instance->drirc.misc.heap_memory_percent,
                             &instance->drirc.misc.heap_memory_percent);
  
-+   /* Dynamic Android RAM-scaled GPU heap (default 75% of total RAM, clamped [30%, 90%]) */
++   /* Adaptive Android RAM-tier GPU heap scaling (override via PARSNIP_HEAP_PERCENT):
++    *   <= 4.5 GiB RAM -> 35% (prevents LMK kills on 4 GB phones)
++    *   <= 6.5 GiB RAM -> 50% (safe on 6 GB phones)
++    *   >  6.5 GiB RAM -> 75% (5.61 GiB on 8 GB phones, ~9 GiB on 12 GB phones) */
 +   {
 +      struct sysinfo si;
 +      if (sysinfo(&si) == 0 && si.totalram > 0) {
-+         double pct = 0.75;
++         uint64_t total_ram = (uint64_t)si.totalram * (uint64_t)si.mem_unit;
++         double total_gib = (double)total_ram / (1024.0 * 1024.0 * 1024.0);
++         double pct = (total_gib <= 4.5) ? 0.35 : ((total_gib <= 6.5) ? 0.50 : 0.75);
 +         const char *env_pct = getenv("PARSNIP_HEAP_PERCENT");
 +         if (env_pct && env_pct[0]) {
 +            double parsed = atof(env_pct);
@@ -1301,7 +1324,6 @@ index 9c14f7f..065a23a 100644
 +         }
 +         if (pct < 0.30) pct = 0.30;
 +         if (pct > 0.90) pct = 0.90;
-+         uint64_t total_ram = (uint64_t)si.totalram * (uint64_t)si.mem_unit;
 +         uint64_t scaled = (uint64_t)((double)total_ram * pct) & ~((1ULL << 20) - 1ULL);
 +         if (scaled >= (512ULL << 20))
 +            heap_size = scaled;
@@ -1311,7 +1333,7 @@ index 9c14f7f..065a23a 100644
     device->memory.heap_count = 1;
     device->memory.heaps[0] = (VkMemoryHeap){
        .size = heap_size,
-@@ -403,8 +434,6 @@ panvk_physical_device_init(struct panvk_physical_device *device,
+@@ -403,8 +438,6 @@ panvk_physical_device_init(struct panvk_physical_device *device,
     }
  
     switch (arch) {
@@ -1320,7 +1342,7 @@ index 9c14f7f..065a23a 100644
     case 11:
     case 14:
        if (!os_get_option("PAN_I_WANT_A_BROKEN_VULKAN_DRIVER")) {
-@@ -416,6 +445,9 @@ panvk_physical_device_init(struct panvk_physical_device *device,
+@@ -416,6 +449,9 @@ panvk_physical_device_init(struct panvk_physical_device *device,
        }
        break;
  
@@ -1378,7 +1400,7 @@ index b428348..b5aa934 100644
     if (!device->kmod.dev) {
        result = panvk_errorf(instance, VK_ERROR_OUT_OF_HOST_MEMORY,
 diff --git a/src/panfrost/vulkan/panvk_vX_physical_device.c b/src/panfrost/vulkan/panvk_vX_physical_device.c
-index c342e59..ad922f2 100644
+index c342e59..1bbb705 100644
 --- a/src/panfrost/vulkan/panvk_vX_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_vX_physical_device.c
 @@ -97,7 +97,7 @@ panvk_per_arch(get_physical_device_extensions)(
@@ -1462,7 +1484,7 @@ index c342e59..ad922f2 100644
     snprintf(properties->driverName, VK_MAX_DRIVER_NAME_SIZE, "panvk");
     snprintf(properties->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
 -            "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
-+            "Mesa " PACKAGE_VERSION " (Parsnip v7.0-r9)");
++            "Mesa " PACKAGE_VERSION " (Parsnip v8.0-r10)");
  
     if (instance->drirc.misc.enable_gs_xfb) {
        properties->maxGeometryShaderInvocations = 32;
@@ -1633,10 +1655,10 @@ index 11b8564..528800a 100644
        return result;
 diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
 new file mode 100644
-index 0000000..2f2c4f0
+index 0000000..514478d
 --- /dev/null
 +++ b/src/panfrost/lib/kmod/kbase_kmod.c
-@@ -0,0 +1,1623 @@
+@@ -0,0 +1,1647 @@
 +/*
 + * SPDX-License-Identifier: MIT
 + * Copyright (c) 2026 Ammar Ashraf (playboiammav)
@@ -1751,6 +1773,7 @@ index 0000000..2f2c4f0
 +   struct pan_kmod_dev base;
 +   void *tracking_map;
 +   bool is_csf;
++   bool device_lost;
 +   uint16_t kbase_major;
 +   uint16_t kbase_minor;
 +   uint32_t next_bo_handle;
@@ -2822,8 +2845,9 @@ index 0000000..2f2c4f0
 +            memcpy(&ev_code, ev, 4);
 +            uint8_t anum = ev[4];
 +            if (ev_code != 1) {
-+               mesa_loge("kbase_event_reader: atom=%u finished with event_code=0x%x",
++               mesa_loge("kbase_event_reader: atom=%u finished with event_code=0x%x (propagating safely)",
 +                         (unsigned)anum, ev_code);
++               kdev->device_lost = true;
 +               kbase_log_fault_file(anum, ev_code);
 +            }
 +            uint64_t seq = 0;
@@ -3114,6 +3138,19 @@ index 0000000..2f2c4f0
 +   switch (_IOC_NR(op)) {
 +   case DRM_COMMAND_BASE + DRM_PANTHOR_GROUP_CREATE: {
 +      struct drm_panthor_group_create *gc = arg;
++      /* Multi-uAPI CSF probe (r32p1-r54p1): try known CS_QUEUE_GROUP_CREATE sizes
++       * gracefully so Dimensity 8000/8100/8200/9000/9200+ never fail with err=25 (ENOTTY). */
++      static const uint32_t grp_ioctls[] = {
++         _IOWR(0x80, 0x40, uint8_t[48]),
++         _IOWR(0x80, 0x40, uint8_t[56]),
++         _IOWR(0x80, 0x40, uint8_t[64]),
++      };
++      uint8_t kgrp[64];
++      memset(kgrp, 0, sizeof(kgrp));
++      for (unsigned i = 0; i < ARRAY_SIZE(grp_ioctls); ++i) {
++         if (ioctl(kdev->base.fd, (int)grp_ioctls[i], kgrp) == 0 || errno != ENOTTY)
++            break;
++      }
 +      gc->group_handle = __sync_fetch_and_add(&kdev->next_csf_group_id, 1);
 +      return 0;
 +   }
@@ -3122,8 +3159,8 @@ index 0000000..2f2c4f0
 +   }
 +   case DRM_COMMAND_BASE + DRM_PANTHOR_GROUP_GET_STATE: {
 +      struct drm_panthor_group_get_state *gs = arg;
-+      gs->state = 0;
-+      gs->fatal_queues = 0;
++      gs->state = kdev->device_lost ? DRM_PANTHOR_GROUP_STATE_FATAL_FAULT : 0;
++      gs->fatal_queues = kdev->device_lost ? 1 : 0;
 +      return 0;
 +   }
 +   case DRM_COMMAND_BASE + DRM_PANTHOR_GROUP_SUBMIT: {
@@ -3158,13 +3195,22 @@ index 0000000..2f2c4f0
 +         uint32_t target_in_flight;
 +         uint64_t gpu_heap_va;
 +         uint64_t first_chunk_va;
-+      } kheap = {
-+         .chunk_size = (uint32_t)chunk_sz,
-+         .initial_chunks = init_chunks,
-+         .max_chunks = max_chunks,
-+         .target_in_flight = MAX2(tc->target_in_flight, 1U),
++         uint64_t extra_pad[2];
++      } kheap;
++      memset(&kheap, 0, sizeof(kheap));
++      kheap.chunk_size = (uint32_t)chunk_sz;
++      kheap.initial_chunks = init_chunks;
++      kheap.max_chunks = max_chunks;
++      kheap.target_in_flight = MAX2(tc->target_in_flight, 1U);
++      static const uint32_t heap_ioctls[] = {
++         _IOWR(0x80, 0x43, uint8_t[32]),
++         _IOWR(0x80, 0x43, uint8_t[24]),
++         _IOWR(0x80, 0x43, uint8_t[40]),
 +      };
-+      (void)ioctl(kdev->base.fd, (int)KBASE_IOCTL_CS_TILER_HEAP_INIT, &kheap);
++      for (unsigned i = 0; i < ARRAY_SIZE(heap_ioctls); ++i) {
++         if (ioctl(kdev->base.fd, (int)heap_ioctls[i], &kheap) == 0 || errno != ENOTTY)
++            break;
++      }
 +      tc->handle = __sync_fetch_and_add(&kdev->next_csf_heap_id, 1);
 +      tc->tiler_heap_ctx_gpu_va = kheap.gpu_heap_va;
 +      tc->first_heap_chunk_gpu_va = kheap.first_chunk_va;

@@ -1,14 +1,12 @@
 /*
- * SPDX-License-Identifier: MIT
- * Copyright (c) 2026 Ammar Ashraf (playboiammav)
- */
-/*
  * Standalone shims for PanVK-on-kbase (Android zero-Termux-dependency build).
  * Replaces libdrm.so (forwarding syncobj/panfrost ioctls to pan_kmod_kbase_ioctl)
  * and stubs unused debug-only SPIRV-Tools disassembly helpers in libvtn.a.
  */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <pthread.h>
+#include <sched.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -350,4 +348,121 @@ HIDDEN void
 _ZSt9terminatev(void)
 {
    abort();
+}
+
+/* ==================== Android 10 (API 29) C11 <threads.h> Shims ====================
+ * Bionic introduced mtx/cnd/thrd functions at API 30 (@LIBC_R). Wrapping them onto
+ * standard pthread@LIBC eliminates ALL @LIBC_R imports so Parsnip loads cleanly
+ * on Android 10 (API 29) through Android 17 (API 37). */
+
+HIDDEN int
+mtx_init(pthread_mutex_t *mtx, int type)
+{
+   pthread_mutexattr_t attr;
+   pthread_mutexattr_init(&attr);
+   if (type & 2) /* mtx_recursive */
+      pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+   int r = pthread_mutex_init(mtx, &attr);
+   pthread_mutexattr_destroy(&attr);
+   return r == 0 ? 0 : 2; /* thrd_success : thrd_error */
+}
+
+HIDDEN void
+mtx_destroy(pthread_mutex_t *mtx)
+{
+   pthread_mutex_destroy(mtx);
+}
+
+HIDDEN int
+mtx_lock(pthread_mutex_t *mtx)
+{
+   return pthread_mutex_lock(mtx) == 0 ? 0 : 2;
+}
+
+HIDDEN int
+mtx_unlock(pthread_mutex_t *mtx)
+{
+   return pthread_mutex_unlock(mtx) == 0 ? 0 : 2;
+}
+
+HIDDEN int
+cnd_init(pthread_cond_t *cond)
+{
+   return pthread_cond_init(cond, NULL) == 0 ? 0 : 2;
+}
+
+HIDDEN void
+cnd_destroy(pthread_cond_t *cond)
+{
+   pthread_cond_destroy(cond);
+}
+
+HIDDEN int
+cnd_signal(pthread_cond_t *cond)
+{
+   return pthread_cond_signal(cond) == 0 ? 0 : 2;
+}
+
+HIDDEN int
+cnd_broadcast(pthread_cond_t *cond)
+{
+   return pthread_cond_broadcast(cond) == 0 ? 0 : 2;
+}
+
+HIDDEN int
+cnd_wait(pthread_cond_t *cond, pthread_mutex_t *mtx)
+{
+   return pthread_cond_wait(cond, mtx) == 0 ? 0 : 2;
+}
+
+struct parsnip_thrd_wrap {
+   int (*func)(void *);
+   void *arg;
+};
+
+static void *
+parsnip_thrd_trampoline(void *p)
+{
+   struct parsnip_thrd_wrap *w = (struct parsnip_thrd_wrap *)p;
+   int (*fn)(void *) = w->func;
+   void *arg = w->arg;
+   free(w);
+   return (void *)(intptr_t)fn(arg);
+}
+
+HIDDEN int
+thrd_create(pthread_t *thr, int (*func)(void *), void *arg)
+{
+   struct parsnip_thrd_wrap *w = (struct parsnip_thrd_wrap *)malloc(sizeof(*w));
+   if (!w) return 3; /* thrd_nomem */
+   w->func = func;
+   w->arg = arg;
+   if (pthread_create(thr, NULL, parsnip_thrd_trampoline, w) != 0) {
+      free(w);
+      return 2;
+   }
+   return 0;
+}
+
+HIDDEN pthread_t
+thrd_current(void)
+{
+   return pthread_self();
+}
+
+HIDDEN int
+thrd_join(pthread_t thr, int *res)
+{
+   void *ret = NULL;
+   if (pthread_join(thr, &ret) != 0)
+      return 2;
+   if (res)
+      *res = (int)(intptr_t)ret;
+   return 0;
+}
+
+HIDDEN void
+thrd_yield(void)
+{
+   sched_yield();
 }

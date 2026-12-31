@@ -1,8 +1,4 @@
 /*
- * SPDX-License-Identifier: MIT
- * Copyright (c) 2026 Ammar Ashraf (playboiammav)
- */
-/*
  * Built-in GPU BC1-BC7 Decompression & VK_EXT_multi_draw Engine for PanVK-on-kbase.
  * Hooks directly into Mesa's Android HAL HMI (vk_android_hal_open) when
  * PANVK_BCN is unset or != "0".
@@ -1336,7 +1332,7 @@ static void parsnip_log_session(VkPhysicalDevice phys, const InstanceData *inst)
     time_t now = time(NULL);
     const char *layout = pan_kmod_kbase_atom_layout_name ? pan_kmod_kbase_atom_layout_name() : "mtk72";
     fprintf(f,
-            "=== Parsnip v7.0-r9 Session (ts=%ld) ===\n"
+            "=== Parsnip v8.0-r10 Session (ts=%ld) ===\n"
             "  GPU:         %s (vendor=0x%04x device=0x%04x API=%u.%u.%u)\n"
             "  AtomLayout:  %s\n"
             "  Env:         BCN=%s SPOOF=%s SYNC=%s NOAFBC=%s HEAP_PCT=%s\n",

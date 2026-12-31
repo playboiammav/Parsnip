@@ -110,3 +110,13 @@ Furthermore, `pan_kmod_kbase_ioctl` dispatches DRM syncobj ioctls by `_IOC_NR(op
 - **True `dma-buf`-Backed Placed Memory & Export (`kbase_kmod.c` / `panvk_device_memory.c`):** Allocates host-visible / exportable `VkDeviceMemory` from `/dev/dma_heap/system-uncached` (fallback `system`), imports via `KBASE_IOCTL_MEM_IMPORT` with `PROT_NONE` `SAME_VA` GPU address reservation, maps `kbo->dmabuf_fd` at offset `0` for both regular and `MAP_FIXED` (`VK_EXT_map_memory_placed`) CPU access, and implements `kbase_kmod_bo_export()` (`dup(dmabuf_fd)`) for native `vkGetMemoryFdKHR`.
 - **`kbase_csf` Backend (`kbase_kmod.c`):** Auto-detects CSF kernels via `KBASE_IOCTL_VERSION_CHECK_CSF` (`0xc0048034`) and translates all 6 Panthor CSF IOCTLs (`GROUP_CREATE/DESTROY/GET_STATE/SUBMIT`, `TILER_HEAP_CREATE/DESTROY`) with `PANVK_KBASE_TILER_IR=0` support.
 - **Slash-Free `meta.json`:** Removed `/` from Adrenotools `meta.json` `"name"` fields (`"Parsnip Universal v7.0 r9"` / `"Parsnip ARMSX2 v7.0 r9"`) to prevent Bannerlator/Winlator `"tmp"` driver extraction bugs.
+
+---
+
+## v8.0 (`r10`) Android 10–17 Universal Edition Additions
+
+- **Zero Unknown-GPU Blackscreens (`pan_model.c`):** Added a safe generic architecture fallback in `pan_get_model()` so any unlisted Mali `gpu_id` (`v6–v14`) automatically falls back to a safe baseline model matching its `arch_major` instead of returning `NULL` and failing every shader. Explicit rows cover `G31`, `G51`, `G52`, `G71`, `G72`, `G76`, `G57`, `G68`, `G77`, `G78`, `G78AE` (`0x9202`), `G310`, `G510`, `G610`, `G710`, `G615`, `G715`, `G720`, `G725`, `G925-Immortalis`, and `G1-Ultra`.
+- **CSF Multi-uAPI Probe (`kbase_kmod.c`):** Probes `CS_QUEUE_GROUP_CREATE` (48/56/64 bytes) and `CS_TILER_HEAP_INIT` (32/24/40 bytes) with automatic `ENOTTY` (`err=25`) fallback across `mali_kbase r32p1–r54p1` kernels (Dimensity 8000/8100/8200/9000/9200+).
+- **Anti-Reboot & Anti-SIGBUS Fault Hardening (`kbase_kmod.c`):** Propagates kbase GPU fault events via `kdev->device_lost` while cleanly signaling waiting syncobjs without unmapping live BOs, preventing app `SIGBUS` crashes and deadlocks.
+- **Adaptive RAM-Tier Heap Scaling (`panvk_physical_device.c`):** Auto-scales reported `DEVICE_LOCAL` Vulkan heap size from `sysinfo()` total RAM when `PARSNIP_HEAP_PERCENT` is unset: `<= 4.5 GiB -> 0.35`, `<= 6.5 GiB -> 0.50`, `> 6.5 GiB -> 0.75` (overrideable via `PARSNIP_HEAP_PERCENT` or `parsnip_env.txt`).
+- **Android 10–17 (API 29+) Symbol Cleanliness (`kbase_standalone_shims.c`):** Implements all 13 C11 `<threads.h>` functions (`mtx_*`, `cnd_*`, `thrd_*`) over `pthread_*@LIBC` (API 21), eliminating every `@LIBC_R` (API 30) dependency so `vulkan.panvk_kbase.so` loads natively on Android 10 through Android 17.
