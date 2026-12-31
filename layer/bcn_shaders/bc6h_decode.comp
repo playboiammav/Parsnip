@@ -1,0 +1,367 @@
+#version 450
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer SrcBuf {
+    uint data[];
+} src;
+
+layout(set = 0, binding = 1, rgba16f) writeonly uniform image2D dstImg;
+
+layout(push_constant) uniform PC {
+    uint src_word_offset;
+    uint img_width;
+    uint img_height;
+    uint row_stride_blocks;
+    uint dst_offset_x;
+    uint dst_offset_y;
+    uint mode_flags; /* bit 0: is_signed */
+} pc;
+
+/* 32 2-subset partition tables (1 bit per texel, bit i = texel i) */
+const uint P2_TABLE[32] = uint[32](
+    0xCCCCu, 0x8888u, 0xEEEEu, 0xECC8u, 0xC880u, 0xFEECu, 0xFEC8u, 0xEC80u,
+    0xC800u, 0xFFECu, 0xFE80u, 0xE800u, 0xFFE8u, 0xFF00u, 0xFFF0u, 0xF000u,
+    0xF710u, 0x008Eu, 0x7100u, 0x08CEu, 0x008Cu, 0x7310u, 0x3100u, 0x8CCEu,
+    0x088Cu, 0x3110u, 0x6666u, 0x366Cu, 0x17E8u, 0x0FF0u, 0x718Eu, 0x399Cu
+);
+
+const uint ANCHOR2[32] = uint[32](
+    15u, 15u, 15u, 15u, 15u, 15u, 15u, 15u,
+    15u, 15u, 15u, 15u, 15u, 15u, 15u, 15u,
+    15u,  2u,  8u,  2u,  2u,  8u,  8u, 15u,
+     2u,  8u,  2u,  2u,  8u,  8u,  2u,  2u
+);
+
+const int WEIGHT3[8] = int[8](0, 9, 18, 27, 37, 46, 55, 64);
+const int WEIGHT4[16] = int[16](0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64);
+
+uint get_bits(uvec4 blk, uint pos, uint count) {
+    if (count == 0u) return 0u;
+    uint w = pos >> 5u;
+    uint b = pos & 31u;
+    uint mask = (count == 32u) ? 0xFFFFFFFFu : ((1u << count) - 1u);
+    uint lo = blk[w] >> b;
+    if (b + count <= 32u) {
+        return lo & mask;
+    }
+    uint hi = blk[w + 1u] << (32u - b);
+    return (lo | hi) & mask;
+}
+
+uint bit_rev(uint v, uint bits) {
+    uint r = 0u;
+    for (uint i = 0u; i < bits; ++i) {
+        r = (r << 1u) | ((v >> i) & 1u);
+    }
+    return r;
+}
+
+int sign_extend(int v, int bits) {
+    int shift = 32 - bits;
+    return (v << shift) >> shift;
+}
+
+int unquantize(int val, int prec, bool is_signed) {
+    if (!is_signed) {
+        if (prec >= 15) return val;
+        if (val == 0) return 0;
+        if (val == ((1 << prec) - 1)) return 0xFFFF;
+        return ((val << 16) + 0x8000) >> prec;
+    } else {
+        if (prec >= 16) return val;
+        bool neg = false;
+        if (val < 0) {
+            neg = true;
+            val = -val;
+        }
+        int unq;
+        if (val == 0) unq = 0;
+        else if (val >= ((1 << (prec - 1)) - 1)) unq = 0x7FFF;
+        else unq = ((val << 15) + 0x4000) >> (prec - 1);
+        return neg ? -unq : unq;
+    }
+}
+
+float finish_unquantize_to_f32(int comp, bool is_signed) {
+    uint h;
+    if (!is_signed) {
+        h = uint((comp * 31) >> 6);
+    } else {
+        int s = (comp < 0) ? -(((-comp) * 31) >> 5) : ((comp * 31) >> 5);
+        if (s < 0) h = uint(-s) | 0x8000u;
+        else h = uint(s);
+    }
+    return unpackHalf2x16(h).x;
+}
+
+void main() {
+    uint bx = gl_WorkGroupID.x;
+    uint by = gl_WorkGroupID.y;
+    uint lx = gl_LocalInvocationID.x;
+    uint ly = gl_LocalInvocationID.y;
+    uint px = bx * 4u + lx;
+    uint py = by * 4u + ly;
+    if (px >= pc.img_width || py >= pc.img_height) return;
+
+    uint base = pc.src_word_offset + (by * pc.row_stride_blocks + bx) * 4u;
+    uvec4 blk = uvec4(src.data[base], src.data[base + 1u], src.data[base + 2u], src.data[base + 3u]);
+    bool is_signed = (pc.mode_flags & 1u) != 0u;
+
+    uint m2 = get_bits(blk, 0u, 2u);
+    uint m5 = get_bits(blk, 0u, 5u);
+
+    int ep_prec = 0;
+    bool two_sub = true;
+    bool transformed = true;
+    ivec3 e0 = ivec3(0), e1 = ivec3(0), e2 = ivec3(0), e3 = ivec3(0);
+    ivec3 db = ivec3(0);
+    bool valid = true;
+
+    if (m2 == 0u) { /* Mode 0 (00): 10.5.5.5 */
+        ep_prec = 10; db = ivec3(5, 5, 5);
+        e0.r = int(get_bits(blk, 5u, 10u));
+        e0.g = int(get_bits(blk, 15u, 10u));
+        e0.b = int(get_bits(blk, 25u, 10u));
+        e1.r = int(get_bits(blk, 35u, 5u));
+        e1.g = int(get_bits(blk, 45u, 5u));
+        e1.b = int(get_bits(blk, 55u, 5u));
+        e2.r = int(get_bits(blk, 65u, 5u));
+        e2.g = int(get_bits(blk, 41u, 4u) | (get_bits(blk, 2u, 1u) << 4u));
+        e2.b = int(get_bits(blk, 61u, 4u) | (get_bits(blk, 3u, 1u) << 4u));
+        e3.r = int(get_bits(blk, 71u, 5u));
+        e3.g = int(get_bits(blk, 51u, 4u) | (get_bits(blk, 40u, 1u) << 4u));
+        e3.b = int(get_bits(blk, 50u, 1u) | (get_bits(blk, 60u, 1u) << 1u) | (get_bits(blk, 70u, 1u) << 2u) | (get_bits(blk, 76u, 1u) << 3u) | (get_bits(blk, 4u, 1u) << 4u));
+    } else if (m2 == 1u) { /* Mode 1 (01): 7.6.6.6 */
+        ep_prec = 7; db = ivec3(6, 6, 6);
+        e0.r = int(get_bits(blk, 5u, 7u));
+        e0.g = int(get_bits(blk, 15u, 7u));
+        e0.b = int(get_bits(blk, 25u, 7u));
+        e1.r = int(get_bits(blk, 35u, 6u));
+        e1.g = int(get_bits(blk, 45u, 6u));
+        e1.b = int(get_bits(blk, 55u, 6u));
+        e2.r = int(get_bits(blk, 65u, 6u));
+        e2.g = int(get_bits(blk, 41u, 4u) | (get_bits(blk, 24u, 1u) << 4u) | (get_bits(blk, 2u, 1u) << 5u));
+        e2.b = int(get_bits(blk, 61u, 4u) | (get_bits(blk, 14u, 1u) << 4u) | (get_bits(blk, 22u, 1u) << 5u));
+        e3.r = int(get_bits(blk, 71u, 6u));
+        e3.g = int(get_bits(blk, 51u, 4u) | (get_bits(blk, 3u, 2u) << 4u));
+        e3.b = int(get_bits(blk, 12u, 2u) | (get_bits(blk, 23u, 1u) << 2u) | (get_bits(blk, 32u, 1u) << 3u) | (get_bits(blk, 34u, 1u) << 4u) | (get_bits(blk, 33u, 1u) << 5u));
+    } else if (m5 == 2u) { /* Mode 2 (00010): 11.5.4.4 */
+        ep_prec = 11; db = ivec3(5, 4, 4);
+        e0.r = int(get_bits(blk, 5u, 10u) | (get_bits(blk, 40u, 1u) << 10u));
+        e0.g = int(get_bits(blk, 15u, 10u) | (get_bits(blk, 49u, 1u) << 10u));
+        e0.b = int(get_bits(blk, 25u, 10u) | (get_bits(blk, 59u, 1u) << 10u));
+        e1.r = int(get_bits(blk, 35u, 5u));
+        e1.g = int(get_bits(blk, 45u, 4u));
+        e1.b = int(get_bits(blk, 55u, 4u));
+        e2.r = int(get_bits(blk, 65u, 5u));
+        e2.g = int(get_bits(blk, 41u, 4u));
+        e2.b = int(get_bits(blk, 61u, 4u));
+        e3.r = int(get_bits(blk, 71u, 5u));
+        e3.g = int(get_bits(blk, 51u, 4u));
+        e3.b = int(get_bits(blk, 50u, 1u) | (get_bits(blk, 60u, 1u) << 1u) | (get_bits(blk, 70u, 1u) << 2u) | (get_bits(blk, 76u, 1u) << 3u));
+    } else if (m5 == 6u) { /* Mode 3 (00110): 11.4.5.4 */
+        ep_prec = 11; db = ivec3(4, 5, 4);
+        e0.r = int(get_bits(blk, 5u, 10u) | (get_bits(blk, 39u, 1u) << 10u));
+        e0.g = int(get_bits(blk, 15u, 10u) | (get_bits(blk, 50u, 1u) << 10u));
+        e0.b = int(get_bits(blk, 25u, 10u) | (get_bits(blk, 59u, 1u) << 10u));
+        e1.r = int(get_bits(blk, 35u, 4u));
+        e1.g = int(get_bits(blk, 45u, 5u));
+        e1.b = int(get_bits(blk, 55u, 4u));
+        e2.r = int(get_bits(blk, 65u, 4u));
+        e2.g = int(get_bits(blk, 41u, 4u) | (get_bits(blk, 75u, 1u) << 4u));
+        e2.b = int(get_bits(blk, 61u, 4u));
+        e3.r = int(get_bits(blk, 71u, 4u));
+        e3.g = int(get_bits(blk, 51u, 4u) | (get_bits(blk, 40u, 1u) << 4u));
+        e3.b = int(get_bits(blk, 69u, 1u) | (get_bits(blk, 60u, 1u) << 1u) | (get_bits(blk, 70u, 1u) << 2u) | (get_bits(blk, 76u, 1u) << 3u));
+    } else if (m5 == 10u) { /* Mode 4 (01010): 11.4.4.5 */
+        ep_prec = 11; db = ivec3(4, 4, 5);
+        e0.r = int(get_bits(blk, 5u, 10u) | (get_bits(blk, 39u, 1u) << 10u));
+        e0.g = int(get_bits(blk, 15u, 10u) | (get_bits(blk, 49u, 1u) << 10u));
+        e0.b = int(get_bits(blk, 25u, 10u) | (get_bits(blk, 60u, 1u) << 10u));
+        e1.r = int(get_bits(blk, 35u, 4u));
+        e1.g = int(get_bits(blk, 45u, 4u));
+        e1.b = int(get_bits(blk, 55u, 5u));
+        e2.r = int(get_bits(blk, 65u, 4u));
+        e2.g = int(get_bits(blk, 41u, 4u));
+        e2.b = int(get_bits(blk, 61u, 4u) | (get_bits(blk, 40u, 1u) << 4u));
+        e3.r = int(get_bits(blk, 71u, 4u));
+        e3.g = int(get_bits(blk, 51u, 4u));
+        e3.b = int(get_bits(blk, 50u, 1u) | (get_bits(blk, 69u, 1u) << 1u) | (get_bits(blk, 70u, 1u) << 2u) | (get_bits(blk, 76u, 1u) << 3u) | (get_bits(blk, 75u, 1u) << 4u));
+    } else if (m5 == 14u) { /* Mode 5 (01110): 9.5.5.5 */
+        ep_prec = 9; db = ivec3(5, 5, 5);
+        e0.r = int(get_bits(blk, 5u, 9u));
+        e0.g = int(get_bits(blk, 15u, 9u));
+        e0.b = int(get_bits(blk, 25u, 9u));
+        e1.r = int(get_bits(blk, 35u, 5u));
+        e1.g = int(get_bits(blk, 45u, 5u));
+        e1.b = int(get_bits(blk, 55u, 5u));
+        e2.r = int(get_bits(blk, 65u, 5u));
+        e2.g = int(get_bits(blk, 41u, 4u) | (get_bits(blk, 24u, 1u) << 4u));
+        e2.b = int(get_bits(blk, 61u, 4u) | (get_bits(blk, 14u, 1u) << 4u));
+        e3.r = int(get_bits(blk, 71u, 5u));
+        e3.g = int(get_bits(blk, 51u, 4u) | (get_bits(blk, 40u, 1u) << 4u));
+        e3.b = int(get_bits(blk, 50u, 1u) | (get_bits(blk, 60u, 1u) << 1u) | (get_bits(blk, 70u, 1u) << 2u) | (get_bits(blk, 76u, 1u) << 3u) | (get_bits(blk, 34u, 1u) << 4u));
+    } else if (m5 == 18u) { /* Mode 6 (10010): 8.6.5.5 */
+        ep_prec = 8; db = ivec3(6, 5, 5);
+        e0.r = int(get_bits(blk, 5u, 8u));
+        e0.g = int(get_bits(blk, 15u, 8u));
+        e0.b = int(get_bits(blk, 25u, 8u));
+        e1.r = int(get_bits(blk, 35u, 6u));
+        e1.g = int(get_bits(blk, 45u, 5u));
+        e1.b = int(get_bits(blk, 55u, 5u));
+        e2.r = int(get_bits(blk, 65u, 6u));
+        e2.g = int(get_bits(blk, 41u, 4u) | (get_bits(blk, 24u, 1u) << 4u));
+        e2.b = int(get_bits(blk, 61u, 4u) | (get_bits(blk, 14u, 1u) << 4u));
+        e3.r = int(get_bits(blk, 71u, 6u));
+        e3.g = int(get_bits(blk, 51u, 4u) | (get_bits(blk, 13u, 1u) << 4u));
+        e3.b = int(get_bits(blk, 50u, 1u) | (get_bits(blk, 60u, 1u) << 1u) | (get_bits(blk, 23u, 1u) << 2u) | (get_bits(blk, 33u, 1u) << 3u) | (get_bits(blk, 34u, 1u) << 4u));
+    } else if (m5 == 22u) { /* Mode 7 (10110): 8.5.6.5 */
+        ep_prec = 8; db = ivec3(5, 6, 5);
+        e0.r = int(get_bits(blk, 5u, 8u));
+        e0.g = int(get_bits(blk, 15u, 8u));
+        e0.b = int(get_bits(blk, 25u, 8u));
+        e1.r = int(get_bits(blk, 35u, 5u));
+        e1.g = int(get_bits(blk, 45u, 6u));
+        e1.b = int(get_bits(blk, 55u, 5u));
+        e2.r = int(get_bits(blk, 65u, 5u));
+        e2.g = int(get_bits(blk, 41u, 4u) | (get_bits(blk, 24u, 1u) << 4u) | (get_bits(blk, 23u, 1u) << 5u));
+        e2.b = int(get_bits(blk, 61u, 4u) | (get_bits(blk, 14u, 1u) << 4u));
+        e3.r = int(get_bits(blk, 71u, 5u));
+        e3.g = int(get_bits(blk, 51u, 4u) | (get_bits(blk, 40u, 1u) << 4u) | (get_bits(blk, 33u, 1u) << 5u));
+        e3.b = int(get_bits(blk, 13u, 1u) | (get_bits(blk, 60u, 1u) << 1u) | (get_bits(blk, 70u, 1u) << 2u) | (get_bits(blk, 76u, 1u) << 3u) | (get_bits(blk, 34u, 1u) << 4u));
+    } else if (m5 == 26u) { /* Mode 8 (11010): 8.5.5.6 */
+        ep_prec = 8; db = ivec3(5, 5, 6);
+        e0.r = int(get_bits(blk, 5u, 8u));
+        e0.g = int(get_bits(blk, 15u, 8u));
+        e0.b = int(get_bits(blk, 25u, 8u));
+        e1.r = int(get_bits(blk, 35u, 5u));
+        e1.g = int(get_bits(blk, 45u, 5u));
+        e1.b = int(get_bits(blk, 55u, 6u));
+        e2.r = int(get_bits(blk, 65u, 5u));
+        e2.g = int(get_bits(blk, 41u, 4u) | (get_bits(blk, 24u, 1u) << 4u));
+        e2.b = int(get_bits(blk, 61u, 4u) | (get_bits(blk, 14u, 1u) << 4u) | (get_bits(blk, 23u, 1u) << 5u));
+        e3.r = int(get_bits(blk, 71u, 5u));
+        e3.g = int(get_bits(blk, 51u, 4u) | (get_bits(blk, 40u, 1u) << 4u));
+        e3.b = int(get_bits(blk, 50u, 1u) | (get_bits(blk, 13u, 1u) << 1u) | (get_bits(blk, 70u, 1u) << 2u) | (get_bits(blk, 76u, 1u) << 3u) | (get_bits(blk, 34u, 1u) << 4u) | (get_bits(blk, 33u, 1u) << 5u));
+    } else if (m5 == 30u) { /* Mode 9 (11110): 6.6.6.6 untransformed */
+        ep_prec = 6; transformed = false;
+        e0.r = int(get_bits(blk, 5u, 6u));
+        e0.g = int(get_bits(blk, 15u, 6u));
+        e0.b = int(get_bits(blk, 25u, 6u));
+        e1.r = int(get_bits(blk, 35u, 6u));
+        e1.g = int(get_bits(blk, 45u, 6u));
+        e1.b = int(get_bits(blk, 55u, 6u));
+        e2.r = int(get_bits(blk, 65u, 6u));
+        e2.g = int(get_bits(blk, 41u, 4u) | (get_bits(blk, 24u, 1u) << 4u) | (get_bits(blk, 21u, 1u) << 5u));
+        e2.b = int(get_bits(blk, 61u, 4u) | (get_bits(blk, 14u, 1u) << 4u) | (get_bits(blk, 22u, 1u) << 5u));
+        e3.r = int(get_bits(blk, 71u, 6u));
+        e3.g = int(get_bits(blk, 51u, 4u) | (get_bits(blk, 11u, 1u) << 4u) | (get_bits(blk, 31u, 1u) << 5u));
+        e3.b = int(get_bits(blk, 12u, 2u) | (get_bits(blk, 23u, 1u) << 2u) | (get_bits(blk, 32u, 1u) << 3u) | (get_bits(blk, 34u, 1u) << 4u) | (get_bits(blk, 33u, 1u) << 5u));
+    } else if (m5 == 3u) { /* Mode 10 (00011): 10.10 1-subset untransformed */
+        ep_prec = 10; two_sub = false; transformed = false;
+        e0.r = int(get_bits(blk, 5u, 10u));
+        e0.g = int(get_bits(blk, 15u, 10u));
+        e0.b = int(get_bits(blk, 25u, 10u));
+        e1.r = int(get_bits(blk, 35u, 10u));
+        e1.g = int(get_bits(blk, 45u, 10u));
+        e1.b = int(get_bits(blk, 55u, 10u));
+    } else if (m5 == 7u) { /* Mode 11 (00111): 11.9 1-subset */
+        ep_prec = 11; two_sub = false; db = ivec3(9, 9, 9);
+        e0.r = int(get_bits(blk, 5u, 10u) | (get_bits(blk, 44u, 1u) << 10u));
+        e0.g = int(get_bits(blk, 15u, 10u) | (get_bits(blk, 54u, 1u) << 10u));
+        e0.b = int(get_bits(blk, 25u, 10u) | (get_bits(blk, 64u, 1u) << 10u));
+        e1.r = int(get_bits(blk, 35u, 9u));
+        e1.g = int(get_bits(blk, 45u, 9u));
+        e1.b = int(get_bits(blk, 55u, 9u));
+    } else if (m5 == 11u) { /* Mode 12 (01011): 12.8 1-subset */
+        ep_prec = 12; two_sub = false; db = ivec3(8, 8, 8);
+        e0.r = int(get_bits(blk, 5u, 10u) | (bit_rev(get_bits(blk, 43u, 2u), 2u) << 10u));
+        e0.g = int(get_bits(blk, 15u, 10u) | (bit_rev(get_bits(blk, 53u, 2u), 2u) << 10u));
+        e0.b = int(get_bits(blk, 25u, 10u) | (bit_rev(get_bits(blk, 63u, 2u), 2u) << 10u));
+        e1.r = int(get_bits(blk, 35u, 8u));
+        e1.g = int(get_bits(blk, 45u, 8u));
+        e1.b = int(get_bits(blk, 55u, 8u));
+    } else if (m5 == 15u) { /* Mode 13 (01111): 16.4 1-subset */
+        ep_prec = 16; two_sub = false; db = ivec3(4, 4, 4);
+        e0.r = int(get_bits(blk, 5u, 10u) | (bit_rev(get_bits(blk, 39u, 6u), 6u) << 10u));
+        e0.g = int(get_bits(blk, 15u, 10u) | (bit_rev(get_bits(blk, 49u, 6u), 6u) << 10u));
+        e0.b = int(get_bits(blk, 25u, 10u) | (bit_rev(get_bits(blk, 59u, 6u), 6u) << 10u));
+        e1.r = int(get_bits(blk, 35u, 4u));
+        e1.g = int(get_bits(blk, 45u, 4u));
+        e1.b = int(get_bits(blk, 55u, 4u));
+    } else {
+        valid = false;
+    }
+
+    if (!valid) {
+        imageStore(dstImg, ivec2(pc.dst_offset_x + px, pc.dst_offset_y + py), vec4(0.0, 0.0, 0.0, 1.0));
+        return;
+    }
+
+    int ep_mask = (1 << ep_prec) - 1;
+    if (is_signed) {
+        e0 = ivec3(sign_extend(e0.r, ep_prec), sign_extend(e0.g, ep_prec), sign_extend(e0.b, ep_prec));
+        if (!transformed) {
+            e1 = ivec3(sign_extend(e1.r, ep_prec), sign_extend(e1.g, ep_prec), sign_extend(e1.b, ep_prec));
+            if (two_sub) {
+                e2 = ivec3(sign_extend(e2.r, ep_prec), sign_extend(e2.g, ep_prec), sign_extend(e2.b, ep_prec));
+                e3 = ivec3(sign_extend(e3.r, ep_prec), sign_extend(e3.g, ep_prec), sign_extend(e3.b, ep_prec));
+            }
+        }
+    }
+    if (transformed) {
+        e1 = ivec3(sign_extend(e1.r, db.r), sign_extend(e1.g, db.g), sign_extend(e1.b, db.b));
+        e1 = (e0 + e1) & ep_mask;
+        if (is_signed) e1 = ivec3(sign_extend(e1.r, ep_prec), sign_extend(e1.g, ep_prec), sign_extend(e1.b, ep_prec));
+        if (two_sub) {
+            e2 = ivec3(sign_extend(e2.r, db.r), sign_extend(e2.g, db.g), sign_extend(e2.b, db.b));
+            e3 = ivec3(sign_extend(e3.r, db.r), sign_extend(e3.g, db.g), sign_extend(e3.b, db.b));
+            e2 = (e0 + e2) & ep_mask;
+            e3 = (e0 + e3) & ep_mask;
+            if (is_signed) {
+                e2 = ivec3(sign_extend(e2.r, ep_prec), sign_extend(e2.g, ep_prec), sign_extend(e2.b, ep_prec));
+                e3 = ivec3(sign_extend(e3.r, ep_prec), sign_extend(e3.g, ep_prec), sign_extend(e3.b, ep_prec));
+            }
+        }
+    }
+
+    uint tid = ly * 4u + lx;
+    uint subset = 0u;
+    uint idx_val = 0u;
+    int w = 0;
+
+    if (two_sub) {
+        uint part = get_bits(blk, 77u, 5u);
+        subset = (P2_TABLE[part] >> tid) & 1u;
+        uint anchor = ANCHOR2[part];
+        uint bit_pos = 82u;
+        for (uint i = 0u; i < tid; ++i) {
+            bit_pos += (i == 0u || i == anchor) ? 2u : 3u;
+        }
+        uint ibits = (tid == 0u || tid == anchor) ? 2u : 3u;
+        idx_val = get_bits(blk, bit_pos, ibits);
+        w = WEIGHT3[idx_val];
+    } else {
+        uint bit_pos = 65u;
+        for (uint i = 0u; i < tid; ++i) {
+            bit_pos += (i == 0u) ? 3u : 4u;
+        }
+        uint ibits = (tid == 0u) ? 3u : 4u;
+        idx_val = get_bits(blk, bit_pos, ibits);
+        w = WEIGHT4[idx_val];
+    }
+
+    ivec3 a = (subset == 0u) ? e0 : e2;
+    ivec3 b = (subset == 0u) ? e1 : e3;
+    ivec3 ua = ivec3(unquantize(a.r, ep_prec, is_signed), unquantize(a.g, ep_prec, is_signed), unquantize(a.b, ep_prec, is_signed));
+    ivec3 ub = ivec3(unquantize(b.r, ep_prec, is_signed), unquantize(b.g, ep_prec, is_signed), unquantize(b.b, ep_prec, is_signed));
+    ivec3 interp = ((64 - w) * ua + w * ub + 32) >> 6;
+
+    vec4 out_col = vec4(
+        finish_unquantize_to_f32(interp.r, is_signed),
+        finish_unquantize_to_f32(interp.g, is_signed),
+        finish_unquantize_to_f32(interp.b, is_signed),
+        1.0
+    );
+    imageStore(dstImg, ivec2(pc.dst_offset_x + px, pc.dst_offset_y + py), out_col);
+}

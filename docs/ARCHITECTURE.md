@@ -1,0 +1,52 @@
+# PanVK-Mali-Kbase Technical Architecture
+
+This document details the low-level kernel ABI, Mesa 27 patch breakdown, and Android WSI design behind `PanVK-Mali-Kbase` (`v2.0 / r3`).
+
+---
+
+## 1. `mali_kbase` v11.0 Kernel IOCTL Interface (`/dev/mali0`)
+
+Unlike upstream Linux DRM `panfrost` (`/dev/dri/renderD128`), stock Android Mali JM kernels expose `/dev/mali0` (`mali_kbase`, magic `0x80`).
+
+| IOCTL | Request Code | Direction / Size | Purpose |
+|---|---|---|---|
+| `KBASE_IOCTL_VERSION_CHECK` | `0xc0048000` | `IOWR` (4 B) | Handshake `{ major=11, minor=0 }` |
+| `KBASE_IOCTL_SET_FLAGS` | `0x40048001` | `IOW` (4 B) | Context init (`create_flags = 0`) |
+| `KBASE_IOCTL_JOB_SUBMIT` | `0x40108002` | `IOW` (16 B) | Submit `{ addr, nr_atoms, stride=72 }` |
+| `KBASE_IOCTL_GET_GPUPROPS` | `0x40108003` | `IOW` (16 B) | Stream 749-byte hardware property table (`0x90930010`) |
+| `KBASE_IOCTL_MEM_ALLOC` | `0xc0208005` | `IOWR` (32 B) | Allocate `SAME_VA` (`0x280f`) or exec (`0x17`) pages |
+| `KBASE_IOCTL_MEM_FREE` | `0x40088007` | `IOW` (8 B) | Free GPU VA allocation |
+| `KBASE_IOCTL_MEM_EXEC_INIT` | `0x40088026` | `IOW` (8 B) | Initialize executable VA zone (`16384` pages) |
+| `KBASE_IOCTL_MEM_IMPORT` | `0xc0188016` | `IOWR` (24 B) | Import Android `dma-buf` (`type = 2`, `BASE_MEM_IMPORT_TYPE_UMM`) |
+
+### 72-Byte `base_jd_atom` Layout
+- `+0x08`: `uint64_t jc` — GPU virtual address of first 64-bit Job Descriptor in chain
+- `+0x10`: `uint64_t udata[2]` — User cookie returned in `read(/dev/mali0)` completion event
+- `+0x30`: `uint8_t atom_number` — Non-zero rolling atom ID (`1..255`)
+- `+0x31`: `uint8_t prio` — Priority (`0`)
+- `+0x34`: `uint32_t core_req` — `0x0000004e` (CS/Tiler/Coherent) or `0x00000041` (`PANFROST_JD_REQ_FS`)
+
+---
+
+## 2. Process-Global Userspace Syncobj & Android WSI `sync_fd` Audit
+
+### Process-Global Syncobj Table
+In Mesa PanVK, `phys_dev->kmod.dev->sync_ops` (used by `vkCreateFence`, `vkCreateSemaphore`, `vkWaitForFences`) and `dev->drm_fd` (used by `panvk_queue_transfer_sync` and `DRM_IOCTL_PANFROST_SUBMIT`) operate on distinct `pan_kmod_dev` instances. `kbase_kmod.c` shares a single process-global `g_syncobjs[1024]` table guarded by `g_sync_lock` and a `CLOCK_MONOTONIC` `g_sync_cond`.
+
+Furthermore, `pan_kmod_kbase_ioctl` dispatches DRM syncobj ioctls by `_IOC_NR(op)` (`0xBF..0xC5`, `0xCC`) rather than full `_IOC` value, ensuring compatibility with both 16-byte (`mesa/include/drm-uapi/drm.h`) and 24-byte (`libdrm/drm.h`) `struct drm_syncobj_handle` layouts (`0xc01064c1`/`0xc01864c1`).
+
+### Android WSI `sync_fd` Audit (`vkAcquireImageANDROID` / `vkQueueSignalReleaseImageANDROID`)
+- **`vk_common_AcquireImageANDROID`** (`src/vulkan/runtime/vk_android.c:498`): Imports SurfaceFlinger's `nativeFenceFd` via `VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT` (`DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE`), handled by `kbase_sync_import_fd()`.
+- **`vk_common_QueueSignalReleaseImageANDROID`** (`src/vulkan/runtime/vk_android.c:595`): Submits wait semaphores via `QueueSubmit2` (which synchronously drains Mali jobs inside `kbase_submit_jc()` via `poll()` + `read()`), then exports a fence fd via `GetSemaphoreFdKHR(SYNC_FD_BIT)` -> `kbase_sync_export_fd()`.
+- **Note on `eventfd` vs `sync_file`:** `kbase_sync_export_fd()` currently returns a signaled `eventfd(1)` (`EFD_CLOEXEC | EFD_NONBLOCK`), which satisfies `poll(POLLIN)` / `sync_wait()`. For future SurfaceFlinger paths that invoke `SYNC_IOC_MERGE` directly on the returned fd, returning `*pNativeFenceFd = -1` (already-signaled Android fence) from `vk_common_QueueSignalReleaseImageANDROID` when the queue is already drained is a clean zero-overhead enhancement.
+
+---
+
+## 3. Mesa 27 Patch Breakdown (`patches/mesa_panvk_kbase_universal_r3.patch`)
+
+- `src/panfrost/lib/kmod/kbase_kmod.c` + `pan_kmod.{c,h}` + `meson.build`: Complete `/dev/mali0` backend.
+- `src/panfrost/libpan/draw_helper.cl`: `panlib_v9_draw_indirect` & `panlib_v9_draw_indexed_indirect` OpenCL precomp kernels.
+- `src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c`: Valhall `v9` JM `MALLOC_VERTEX_JOB` direct, indexed, and GPU-driven indirect draw paths + `driver_set[0]` dummy sampler fix.
+- `src/panfrost/vulkan/meson.build` + `panvk_macros.h` + `panvk_physical_device.c` + `panvk_vX_physical_device.c`: Universal `v6 + v7 + v9` dispatch, `multiDrawIndirect = PAN_ARCH >= 9`, and kbase `/dev/mali0` discovery.
+- `src/panfrost/vulkan/panvk_image.c`: `PANVK_NOAFBC=1` runtime toggle.
+- `src/vulkan/runtime/vk_android.c` + `src/panfrost/vulkan/panvk_android.c` + `src/util/u_gralloc/u_gralloc_fallback.c`: MediaTek Gralloc `fd[1]` `/dmabuf` selection, `DRM_FORMAT_MOD_LINEAR` fallback, and weak `panvk_bcn_wrap_hal_device()` hook in `vk_android_hal_open()`.

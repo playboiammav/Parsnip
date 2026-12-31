@@ -1,0 +1,924 @@
+/*
+ * Built-in GPU BC1-BC7 Decompression & VK_EXT_multi_draw Engine for PanVK-on-kbase.
+ * Hooks directly into Mesa's Android HAL HMI (vk_android_hal_open) when
+ * PANVK_BCN is unset or != "0".
+ */
+#define _GNU_SOURCE
+#include <android/log.h>
+#include <pthread.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define VK_USE_PLATFORM_ANDROID_KHR
+#include <vulkan/vulkan.h>
+#include <hardware/hwvulkan.h>
+
+#include "bcn_shaders/bc1_decode_spv.h"
+#include "bcn_shaders/bc2_decode_spv.h"
+#include "bcn_shaders/bc3_decode_spv.h"
+#include "bcn_shaders/bc4_decode_spv.h"
+#include "bcn_shaders/bc5_decode_spv.h"
+#include "bcn_shaders/bc6h_decode_spv.h"
+#include "bcn_shaders/bc7_decode_spv.h"
+
+#define MAX_INSTANCES 64
+#define MAX_DEVICES 64
+#define MAX_BCN_IMAGES 2048
+#define MAX_CACHED_VIEWS 64
+#define HIDDEN __attribute__((visibility("hidden")))
+
+typedef enum {
+    BCN_FAMILY_NONE = -1,
+    BCN_FAMILY_BC1 = 0,
+    BCN_FAMILY_BC2 = 1,
+    BCN_FAMILY_BC3 = 2,
+    BCN_FAMILY_BC4 = 3,
+    BCN_FAMILY_BC5 = 4,
+    BCN_FAMILY_BC6H = 5,
+    BCN_FAMILY_BC7 = 6,
+    BCN_FAMILY_COUNT = 7
+} BCnFamily;
+
+typedef struct {
+    BCnFamily family;
+    VkFormat backing_format;
+    VkFormat storage_format;
+    uint32_t block_bytes;
+    uint32_t mode_flags;
+    bool needs_mutable;
+} BCnFormatInfo;
+
+static bool get_bcn_format_info(VkFormat fmt, BCnFormatInfo* out) {
+    memset(out, 0, sizeof(*out));
+    out->family = BCN_FAMILY_NONE;
+    switch (fmt) {
+    case VK_FORMAT_BC1_RGB_UNORM_BLOCK:
+        out->family = BCN_FAMILY_BC1; out->backing_format = VK_FORMAT_R8G8B8A8_UNORM;
+        out->storage_format = VK_FORMAT_R8G8B8A8_UNORM; out->block_bytes = 8; out->mode_flags = 0; return true;
+    case VK_FORMAT_BC1_RGB_SRGB_BLOCK:
+        out->family = BCN_FAMILY_BC1; out->backing_format = VK_FORMAT_R8G8B8A8_SRGB;
+        out->storage_format = VK_FORMAT_R8G8B8A8_UNORM; out->block_bytes = 8; out->mode_flags = 0; out->needs_mutable = true; return true;
+    case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
+        out->family = BCN_FAMILY_BC1; out->backing_format = VK_FORMAT_R8G8B8A8_UNORM;
+        out->storage_format = VK_FORMAT_R8G8B8A8_UNORM; out->block_bytes = 8; out->mode_flags = 1; return true;
+    case VK_FORMAT_BC1_RGBA_SRGB_BLOCK:
+        out->family = BCN_FAMILY_BC1; out->backing_format = VK_FORMAT_R8G8B8A8_SRGB;
+        out->storage_format = VK_FORMAT_R8G8B8A8_UNORM; out->block_bytes = 8; out->mode_flags = 1; out->needs_mutable = true; return true;
+    case VK_FORMAT_BC2_UNORM_BLOCK:
+        out->family = BCN_FAMILY_BC2; out->backing_format = VK_FORMAT_R8G8B8A8_UNORM;
+        out->storage_format = VK_FORMAT_R8G8B8A8_UNORM; out->block_bytes = 16; return true;
+    case VK_FORMAT_BC2_SRGB_BLOCK:
+        out->family = BCN_FAMILY_BC2; out->backing_format = VK_FORMAT_R8G8B8A8_SRGB;
+        out->storage_format = VK_FORMAT_R8G8B8A8_UNORM; out->block_bytes = 16; out->needs_mutable = true; return true;
+    case VK_FORMAT_BC3_UNORM_BLOCK:
+        out->family = BCN_FAMILY_BC3; out->backing_format = VK_FORMAT_R8G8B8A8_UNORM;
+        out->storage_format = VK_FORMAT_R8G8B8A8_UNORM; out->block_bytes = 16; return true;
+    case VK_FORMAT_BC3_SRGB_BLOCK:
+        out->family = BCN_FAMILY_BC3; out->backing_format = VK_FORMAT_R8G8B8A8_SRGB;
+        out->storage_format = VK_FORMAT_R8G8B8A8_UNORM; out->block_bytes = 16; out->needs_mutable = true; return true;
+    case VK_FORMAT_BC4_UNORM_BLOCK:
+        out->family = BCN_FAMILY_BC4; out->backing_format = VK_FORMAT_R8_UNORM;
+        out->storage_format = VK_FORMAT_R8_UINT; out->block_bytes = 8; out->mode_flags = 0; out->needs_mutable = true; return true;
+    case VK_FORMAT_BC4_SNORM_BLOCK:
+        out->family = BCN_FAMILY_BC4; out->backing_format = VK_FORMAT_R8_SNORM;
+        out->storage_format = VK_FORMAT_R8_UINT; out->block_bytes = 8; out->mode_flags = 1; out->needs_mutable = true; return true;
+    case VK_FORMAT_BC5_UNORM_BLOCK:
+        out->family = BCN_FAMILY_BC5; out->backing_format = VK_FORMAT_R8G8_UNORM;
+        out->storage_format = VK_FORMAT_R8G8_UINT; out->block_bytes = 16; out->mode_flags = 0; out->needs_mutable = true; return true;
+    case VK_FORMAT_BC5_SNORM_BLOCK:
+        out->family = BCN_FAMILY_BC5; out->backing_format = VK_FORMAT_R8G8_SNORM;
+        out->storage_format = VK_FORMAT_R8G8_UINT; out->block_bytes = 16; out->mode_flags = 1; out->needs_mutable = true; return true;
+    case VK_FORMAT_BC6H_UFLOAT_BLOCK:
+        out->family = BCN_FAMILY_BC6H; out->backing_format = VK_FORMAT_R16G16B16A16_SFLOAT;
+        out->storage_format = VK_FORMAT_R16G16B16A16_SFLOAT; out->block_bytes = 16; out->mode_flags = 0; return true;
+    case VK_FORMAT_BC6H_SFLOAT_BLOCK:
+        out->family = BCN_FAMILY_BC6H; out->backing_format = VK_FORMAT_R16G16B16A16_SFLOAT;
+        out->storage_format = VK_FORMAT_R16G16B16A16_SFLOAT; out->block_bytes = 16; out->mode_flags = 1; return true;
+    case VK_FORMAT_BC7_UNORM_BLOCK:
+        out->family = BCN_FAMILY_BC7; out->backing_format = VK_FORMAT_R8G8B8A8_UNORM;
+        out->storage_format = VK_FORMAT_R8G8B8A8_UNORM; out->block_bytes = 16; return true;
+    case VK_FORMAT_BC7_SRGB_BLOCK:
+        out->family = BCN_FAMILY_BC7; out->backing_format = VK_FORMAT_R8G8B8A8_SRGB;
+        out->storage_format = VK_FORMAT_R8G8B8A8_UNORM; out->block_bytes = 16; out->needs_mutable = true; return true;
+    default:
+        return false;
+    }
+}
+
+static void get_family_spv(BCnFamily fam, const uint32_t** code, size_t* size) {
+    switch (fam) {
+    case BCN_FAMILY_BC1:  *code = g_bc1_decode_spv;  *size = sizeof(g_bc1_decode_spv);  break;
+    case BCN_FAMILY_BC2:  *code = g_bc2_decode_spv;  *size = sizeof(g_bc2_decode_spv);  break;
+    case BCN_FAMILY_BC3:  *code = g_bc3_decode_spv;  *size = sizeof(g_bc3_decode_spv);  break;
+    case BCN_FAMILY_BC4:  *code = g_bc4_decode_spv;  *size = sizeof(g_bc4_decode_spv);  break;
+    case BCN_FAMILY_BC5:  *code = g_bc5_decode_spv;  *size = sizeof(g_bc5_decode_spv);  break;
+    case BCN_FAMILY_BC6H: *code = g_bc6h_decode_spv; *size = sizeof(g_bc6h_decode_spv); break;
+    case BCN_FAMILY_BC7:  *code = g_bc7_decode_spv;  *size = sizeof(g_bc7_decode_spv);  break;
+    default: *code = NULL; *size = 0; break;
+    }
+}
+
+typedef struct {
+    uint32_t src_word_offset;
+    uint32_t img_width;
+    uint32_t img_height;
+    uint32_t row_stride_blocks;
+    uint32_t dst_offset_x;
+    uint32_t dst_offset_y;
+    uint32_t mode_flags;
+} BCnPushConstants;
+
+typedef struct {
+    void* key;
+    PFN_vkGetInstanceProcAddr next_gipa;
+    PFN_vkGetDeviceProcAddr next_gdpa_inst;
+    PFN_vkDestroyInstance destroy_instance;
+    PFN_vkEnumerateDeviceExtensionProperties enum_dev_exts;
+    PFN_vkCreateDevice create_device;
+    PFN_vkGetPhysicalDeviceFeatures get_phys_features;
+    PFN_vkGetPhysicalDeviceFeatures2 get_phys_features2;
+    PFN_vkGetPhysicalDeviceFeatures2KHR get_phys_features2_khr;
+    PFN_vkGetPhysicalDeviceProperties2 get_phys_props2;
+    PFN_vkGetPhysicalDeviceProperties2KHR get_phys_props2_khr;
+    PFN_vkGetPhysicalDeviceFormatProperties get_phys_fmt_props;
+    PFN_vkGetPhysicalDeviceFormatProperties2 get_phys_fmt_props2;
+    PFN_vkGetPhysicalDeviceFormatProperties2KHR get_phys_fmt_props2_khr;
+} InstanceData;
+
+typedef struct {
+    void* key;
+    VkDevice device;
+    PFN_vkGetDeviceProcAddr next_gdpa;
+    PFN_vkDestroyDevice destroy_device;
+    PFN_vkCmdDraw cmd_draw;
+    PFN_vkCmdDrawIndexed cmd_draw_indexed;
+    PFN_vkCreateBuffer create_buffer;
+    PFN_vkCreateImage create_image;
+    PFN_vkDestroyImage destroy_image;
+    PFN_vkCreateImageView create_image_view;
+    PFN_vkDestroyImageView destroy_image_view;
+    PFN_vkCreateShaderModule create_shader_module;
+    PFN_vkDestroyShaderModule destroy_shader_module;
+    PFN_vkCreateDescriptorSetLayout create_dsl;
+    PFN_vkDestroyDescriptorSetLayout destroy_dsl;
+    PFN_vkCreatePipelineLayout create_pl;
+    PFN_vkDestroyPipelineLayout destroy_pl;
+    PFN_vkCreateComputePipelines create_compute_pipelines;
+    PFN_vkDestroyPipeline destroy_pipeline;
+    PFN_vkCreateDescriptorPool create_dpool;
+    PFN_vkDestroyDescriptorPool destroy_dpool;
+    PFN_vkAllocateDescriptorSets alloc_dsets;
+    PFN_vkUpdateDescriptorSets update_dsets;
+    PFN_vkCmdBindPipeline cmd_bind_pipeline;
+    PFN_vkCmdBindDescriptorSets cmd_bind_dsets;
+    PFN_vkCmdPushConstants cmd_push_constants;
+    PFN_vkCmdDispatch cmd_dispatch;
+    PFN_vkCmdPipelineBarrier cmd_pipeline_barrier;
+    PFN_vkCmdCopyBufferToImage cmd_copy_buf_to_img;
+    PFN_vkCmdCopyBufferToImage2 cmd_copy_buf_to_img2;
+    PFN_vkCmdCopyBufferToImage2KHR cmd_copy_buf_to_img2_khr;
+
+    bool bcn_shared_init;
+    bool bcn_shared_ok;
+    VkDescriptorSetLayout bcn_dsl;
+    VkPipelineLayout bcn_pl;
+    VkDescriptorPool bcn_dpool;
+    bool fam_init_done[BCN_FAMILY_COUNT];
+    VkShaderModule fam_sm[BCN_FAMILY_COUNT];
+    VkPipeline fam_pipe[BCN_FAMILY_COUNT];
+} DeviceData;
+
+typedef struct {
+    uint32_t mip;
+    uint32_t layer;
+    VkImageView view;
+} CachedView;
+
+typedef struct {
+    bool in_use;
+    void* dev_key;
+    VkDevice device;
+    VkImage image;
+    VkFormat orig_format;
+    BCnFormatInfo fmt_info;
+    uint32_t view_count;
+    CachedView views[MAX_CACHED_VIEWS];
+} TrackedBCnImage;
+
+static pthread_mutex_t g_mutex = PTHREAD_MUTEX_INITIALIZER;
+static PFN_vkGetInstanceProcAddr g_real_gipa = NULL;
+static PFN_vkCreateInstance g_real_create_instance = NULL;
+static InstanceData g_instances[MAX_INSTANCES];
+static DeviceData g_devices[MAX_DEVICES];
+static TrackedBCnImage g_bcn_images[MAX_BCN_IMAGES];
+
+static inline void* get_key(const void* handle) { return *(void* const*)handle; }
+
+static bool get_inst(const void* h, InstanceData* out) {
+    if (!h) return false;
+    void* k = get_key(h);
+    bool found = false;
+    pthread_mutex_lock(&g_mutex);
+    for (int i = 0; i < MAX_INSTANCES; ++i) {
+        if (g_instances[i].key == k) { *out = g_instances[i]; found = true; break; }
+    }
+    pthread_mutex_unlock(&g_mutex);
+    return found;
+}
+
+static void store_inst(const InstanceData* d) {
+    pthread_mutex_lock(&g_mutex);
+    int free_slot = -1;
+    for (int i = 0; i < MAX_INSTANCES; ++i) {
+        if (g_instances[i].key == d->key) { g_instances[i] = *d; pthread_mutex_unlock(&g_mutex); return; }
+        if (free_slot < 0 && !g_instances[i].key) free_slot = i;
+    }
+    if (free_slot >= 0) g_instances[free_slot] = *d;
+    pthread_mutex_unlock(&g_mutex);
+}
+
+static void remove_inst(const void* h) {
+    if (!h) return;
+    void* k = get_key(h);
+    pthread_mutex_lock(&g_mutex);
+    for (int i = 0; i < MAX_INSTANCES; ++i) {
+        if (g_instances[i].key == k) { memset(&g_instances[i], 0, sizeof(g_instances[i])); break; }
+    }
+    pthread_mutex_unlock(&g_mutex);
+}
+
+static bool get_dev(const void* h, DeviceData* out) {
+    if (!h) return false;
+    void* k = get_key(h);
+    bool found = false;
+    pthread_mutex_lock(&g_mutex);
+    for (int i = 0; i < MAX_DEVICES; ++i) {
+        if (g_devices[i].key == k) { *out = g_devices[i]; found = true; break; }
+    }
+    pthread_mutex_unlock(&g_mutex);
+    return found;
+}
+
+static DeviceData* get_dev_slot_locked(void* k) {
+    for (int i = 0; i < MAX_DEVICES; ++i) {
+        if (g_devices[i].key == k) return &g_devices[i];
+    }
+    return NULL;
+}
+
+static void store_dev(const DeviceData* d) {
+    pthread_mutex_lock(&g_mutex);
+    int free_slot = -1;
+    for (int i = 0; i < MAX_DEVICES; ++i) {
+        if (g_devices[i].key == d->key) { g_devices[i] = *d; pthread_mutex_unlock(&g_mutex); return; }
+        if (free_slot < 0 && !g_devices[i].key) free_slot = i;
+    }
+    if (free_slot >= 0) g_devices[free_slot] = *d;
+    pthread_mutex_unlock(&g_mutex);
+}
+
+static void track_image(VkDevice device, VkImage image, VkFormat orig_fmt, const BCnFormatInfo* info) {
+    void* dk = get_key(device);
+    pthread_mutex_lock(&g_mutex);
+    for (int i = 0; i < MAX_BCN_IMAGES; ++i) {
+        if (!g_bcn_images[i].in_use) {
+            memset(&g_bcn_images[i], 0, sizeof(g_bcn_images[i]));
+            g_bcn_images[i].in_use = true;
+            g_bcn_images[i].dev_key = dk;
+            g_bcn_images[i].device = device;
+            g_bcn_images[i].image = image;
+            g_bcn_images[i].orig_format = orig_fmt;
+            g_bcn_images[i].fmt_info = *info;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_mutex);
+}
+
+static bool find_tracked(void* dk, VkImage img, TrackedBCnImage* out) {
+    bool found = false;
+    pthread_mutex_lock(&g_mutex);
+    for (int i = 0; i < MAX_BCN_IMAGES; ++i) {
+        if (g_bcn_images[i].in_use && g_bcn_images[i].dev_key == dk && g_bcn_images[i].image == img) {
+            if (out) *out = g_bcn_images[i];
+            found = true;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_mutex);
+    return found;
+}
+
+static VkImageView get_storage_view(DeviceData* dev, const TrackedBCnImage* img, uint32_t mip, uint32_t layer) {
+    pthread_mutex_lock(&g_mutex);
+    int slot = -1;
+    for (int i = 0; i < MAX_BCN_IMAGES; ++i) {
+        if (g_bcn_images[i].in_use && g_bcn_images[i].dev_key == dev->key && g_bcn_images[i].image == img->image) {
+            slot = i;
+            for (uint32_t v = 0; v < g_bcn_images[i].view_count; ++v) {
+                if (g_bcn_images[i].views[v].mip == mip && g_bcn_images[i].views[v].layer == layer) {
+                    VkImageView ex = g_bcn_images[i].views[v].view;
+                    pthread_mutex_unlock(&g_mutex);
+                    return ex;
+                }
+            }
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_mutex);
+    if (slot < 0 || !dev->create_image_view) return VK_NULL_HANDLE;
+
+    VkImageViewCreateInfo vci = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        .image = img->image,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D,
+        .format = img->fmt_info.storage_format,
+        .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, mip, 1, layer, 1 },
+    };
+    VkImageView view = VK_NULL_HANDLE;
+    if (dev->create_image_view(dev->device, &vci, NULL, &view) != VK_SUCCESS) return VK_NULL_HANDLE;
+
+    pthread_mutex_lock(&g_mutex);
+    if (g_bcn_images[slot].in_use && g_bcn_images[slot].image == img->image &&
+        g_bcn_images[slot].view_count < MAX_CACHED_VIEWS) {
+        uint32_t idx = g_bcn_images[slot].view_count++;
+        g_bcn_images[slot].views[idx].mip = mip;
+        g_bcn_images[slot].views[idx].layer = layer;
+        g_bcn_images[slot].views[idx].view = view;
+    }
+    pthread_mutex_unlock(&g_mutex);
+    return view;
+}
+
+static bool ensure_pipeline(void* dk, BCnFamily fam, DeviceData* out_dev) {
+    if (fam < 0 || fam >= BCN_FAMILY_COUNT) return false;
+    pthread_mutex_lock(&g_mutex);
+    DeviceData* slot = get_dev_slot_locked(dk);
+    if (!slot) { pthread_mutex_unlock(&g_mutex); return false; }
+    if (slot->bcn_shared_init && slot->fam_init_done[fam]) {
+        *out_dev = *slot;
+        bool ok = slot->bcn_shared_ok && (slot->fam_pipe[fam] != VK_NULL_HANDLE);
+        pthread_mutex_unlock(&g_mutex);
+        return ok;
+    }
+    DeviceData dev = *slot;
+    pthread_mutex_unlock(&g_mutex);
+
+    if (!dev.bcn_shared_init) {
+        bool ok = false;
+        VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
+        VkPipelineLayout pl = VK_NULL_HANDLE;
+        VkDescriptorPool dpool = VK_NULL_HANDLE;
+        if (dev.create_dsl && dev.create_pl && dev.create_dpool) {
+            VkDescriptorSetLayoutBinding b[2] = {
+                { .binding = 0, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT },
+                { .binding = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT },
+            };
+            VkDescriptorSetLayoutCreateInfo dslci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 2, .pBindings = b };
+            VkPushConstantRange pcr = { .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT, .offset = 0, .size = sizeof(BCnPushConstants) };
+            VkPipelineLayoutCreateInfo plci = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pcr };
+            VkDescriptorPoolSize ps[2] = {
+                { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4096 },
+                { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4096 },
+            };
+            VkDescriptorPoolCreateInfo dpci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 4096, .poolSizeCount = 2, .pPoolSizes = ps };
+            if (dev.create_dsl(dev.device, &dslci, NULL, &dsl) == VK_SUCCESS &&
+                dev.create_pl(dev.device, &plci, NULL, &pl) == VK_SUCCESS &&
+                dev.create_dpool(dev.device, &dpci, NULL, &dpool) == VK_SUCCESS) {
+                ok = true;
+            }
+        }
+        pthread_mutex_lock(&g_mutex);
+        slot = get_dev_slot_locked(dk);
+        if (slot && !slot->bcn_shared_init) {
+            slot->bcn_shared_init = true; slot->bcn_shared_ok = ok;
+            slot->bcn_dsl = dsl; slot->bcn_pl = pl; slot->bcn_dpool = dpool;
+        }
+        if (slot) dev = *slot;
+        pthread_mutex_unlock(&g_mutex);
+    }
+    if (!dev.bcn_shared_ok) return false;
+
+    if (!dev.fam_init_done[fam]) {
+        const uint32_t* code = NULL; size_t sz = 0;
+        get_family_spv(fam, &code, &sz);
+        VkShaderModule sm = VK_NULL_HANDLE;
+        VkPipeline pipe = VK_NULL_HANDLE;
+        if (code && sz > 0 && dev.create_shader_module && dev.create_compute_pipelines) {
+            VkShaderModuleCreateInfo smci = { .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sz, .pCode = code };
+            if (dev.create_shader_module(dev.device, &smci, NULL, &sm) == VK_SUCCESS) {
+                VkComputePipelineCreateInfo cpci = {
+                    .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+                    .stage = { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = sm, .pName = "main" },
+                    .layout = dev.bcn_pl,
+                };
+                dev.create_compute_pipelines(dev.device, VK_NULL_HANDLE, 1, &cpci, NULL, &pipe);
+            }
+        }
+        pthread_mutex_lock(&g_mutex);
+        slot = get_dev_slot_locked(dk);
+        if (slot && !slot->fam_init_done[fam]) {
+            slot->fam_init_done[fam] = true; slot->fam_sm[fam] = sm; slot->fam_pipe[fam] = pipe;
+        }
+        if (slot) *out_dev = *slot;
+        pthread_mutex_unlock(&g_mutex);
+        return pipe != VK_NULL_HANDLE;
+    }
+    *out_dev = dev;
+    return dev.fam_pipe[fam] != VK_NULL_HANDLE;
+}
+
+/* ==================== Wrapped Device Functions ==================== */
+
+static VKAPI_ATTR void VKAPI_CALL bcn_DestroyDevice(VkDevice device, const VkAllocationCallbacks* pAllocator) {
+    void* key = device ? get_key(device) : NULL;
+    DeviceData dev; bool found = false;
+    VkImageView orphans[MAX_CACHED_VIEWS * 4]; uint32_t ocount = 0;
+
+    pthread_mutex_lock(&g_mutex);
+    for (int i = 0; i < MAX_DEVICES; ++i) {
+        if (g_devices[i].key == key) { dev = g_devices[i]; memset(&g_devices[i], 0, sizeof(g_devices[i])); found = true; break; }
+    }
+    for (int i = 0; i < MAX_BCN_IMAGES; ++i) {
+        if (g_bcn_images[i].in_use && g_bcn_images[i].dev_key == key) {
+            for (uint32_t v = 0; v < g_bcn_images[i].view_count && ocount < MAX_CACHED_VIEWS * 4; ++v)
+                orphans[ocount++] = g_bcn_images[i].views[v].view;
+            memset(&g_bcn_images[i], 0, sizeof(g_bcn_images[i]));
+        }
+    }
+    pthread_mutex_unlock(&g_mutex);
+
+    if (found) {
+        if (dev.destroy_image_view)
+            for (uint32_t v = 0; v < ocount; ++v) dev.destroy_image_view(device, orphans[v], NULL);
+        for (int f = 0; f < BCN_FAMILY_COUNT; ++f) {
+            if (dev.fam_pipe[f] && dev.destroy_pipeline) dev.destroy_pipeline(device, dev.fam_pipe[f], NULL);
+            if (dev.fam_sm[f] && dev.destroy_shader_module) dev.destroy_shader_module(device, dev.fam_sm[f], NULL);
+        }
+        if (dev.bcn_dpool && dev.destroy_dpool) dev.destroy_dpool(device, dev.bcn_dpool, NULL);
+        if (dev.bcn_pl && dev.destroy_pl) dev.destroy_pl(device, dev.bcn_pl, NULL);
+        if (dev.bcn_dsl && dev.destroy_dsl) dev.destroy_dsl(device, dev.bcn_dsl, NULL);
+        if (dev.destroy_device) dev.destroy_device(device, pAllocator);
+    }
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateBuffer(
+    VkDevice device, const VkBufferCreateInfo* ci, const VkAllocationCallbacks* alloc, VkBuffer* buf) {
+    DeviceData dev;
+    if (!get_dev(device, &dev) || !dev.create_buffer) return VK_ERROR_INITIALIZATION_FAILED;
+    if (ci && (ci->usage & VK_BUFFER_USAGE_TRANSFER_SRC_BIT)) {
+        VkBufferCreateInfo mod = *ci;
+        mod.usage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        return dev.create_buffer(device, &mod, alloc, buf);
+    }
+    return dev.create_buffer(device, ci, alloc, buf);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateImage(
+    VkDevice device, const VkImageCreateInfo* ci, const VkAllocationCallbacks* alloc, VkImage* img) {
+    DeviceData dev;
+    if (!get_dev(device, &dev) || !dev.create_image) return VK_ERROR_INITIALIZATION_FAILED;
+    BCnFormatInfo info;
+    if (ci && get_bcn_format_info(ci->format, &info)) {
+        VkImageCreateInfo mod = *ci;
+        mod.format = info.backing_format;
+        mod.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+        if (info.needs_mutable)
+            mod.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
+        VkResult res = dev.create_image(device, &mod, alloc, img);
+        if (res == VK_SUCCESS && img && *img) track_image(device, *img, ci->format, &info);
+        return res;
+    }
+    return dev.create_image(device, ci, alloc, img);
+}
+
+static VKAPI_ATTR void VKAPI_CALL bcn_DestroyImage(VkDevice device, VkImage image, const VkAllocationCallbacks* alloc) {
+    DeviceData dev;
+    if (!get_dev(device, &dev) || !dev.destroy_image) return;
+    VkImageView views[MAX_CACHED_VIEWS]; uint32_t vc = 0;
+    pthread_mutex_lock(&g_mutex);
+    for (int i = 0; i < MAX_BCN_IMAGES; ++i) {
+        if (g_bcn_images[i].in_use && g_bcn_images[i].dev_key == dev.key && g_bcn_images[i].image == image) {
+            vc = g_bcn_images[i].view_count;
+            for (uint32_t v = 0; v < vc; ++v) views[v] = g_bcn_images[i].views[v].view;
+            memset(&g_bcn_images[i], 0, sizeof(g_bcn_images[i]));
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_mutex);
+    if (dev.destroy_image_view)
+        for (uint32_t v = 0; v < vc; ++v) dev.destroy_image_view(device, views[v], NULL);
+    dev.destroy_image(device, image, alloc);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateImageView(
+    VkDevice device, const VkImageViewCreateInfo* ci, const VkAllocationCallbacks* alloc, VkImageView* view) {
+    DeviceData dev;
+    if (!get_dev(device, &dev) || !dev.create_image_view) return VK_ERROR_INITIALIZATION_FAILED;
+    TrackedBCnImage img;
+    if (ci && find_tracked(dev.key, ci->image, &img)) {
+        VkImageViewCreateInfo mod = *ci;
+        BCnFormatInfo vi;
+        mod.format = get_bcn_format_info(ci->format, &vi) ? vi.backing_format : img.fmt_info.backing_format;
+        return dev.create_image_view(device, &mod, alloc, view);
+    }
+    return dev.create_image_view(device, ci, alloc, view);
+}
+
+static void dispatch_region(VkCommandBuffer cmd, DeviceData* dev, const TrackedBCnImage* img,
+                            VkBuffer srcBuffer, VkImageLayout dstLayout, const VkBufferImageCopy* reg) {
+    uint32_t mip = reg->imageSubresource.mipLevel;
+    uint32_t base_layer = reg->imageSubresource.baseArrayLayer;
+    uint32_t layer_count = reg->imageSubresource.layerCount ? reg->imageSubresource.layerCount : 1;
+    uint32_t w = reg->imageExtent.width, h = reg->imageExtent.height;
+    if (w == 0 || h == 0) return;
+
+    uint32_t row_blocks = reg->bufferRowLength ? ((reg->bufferRowLength + 3U) / 4U) : ((w + 3U) / 4U);
+    uint32_t slice_blocks = reg->bufferImageHeight ? ((reg->bufferImageHeight + 3U) / 4U) : ((h + 3U) / 4U);
+    uint64_t layer_stride = (uint64_t)row_blocks * (uint64_t)slice_blocks * (uint64_t)img->fmt_info.block_bytes;
+    VkPipeline pipe = dev->fam_pipe[img->fmt_info.family];
+    if (!pipe) return;
+
+    for (uint32_t l = 0; l < layer_count; ++l) {
+        uint32_t cur_layer = base_layer + l;
+        VkImageView view = get_storage_view(dev, img, mip, cur_layer);
+        if (!view) continue;
+
+        VkDescriptorSetAllocateInfo dsai = {
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+            .descriptorPool = dev->bcn_dpool, .descriptorSetCount = 1, .pSetLayouts = &dev->bcn_dsl,
+        };
+        VkDescriptorSet dset = VK_NULL_HANDLE;
+        if (dev->alloc_dsets(dev->device, &dsai, &dset) != VK_SUCCESS) continue;
+
+        VkDescriptorBufferInfo dbi = { srcBuffer, 0, VK_WHOLE_SIZE };
+        VkDescriptorImageInfo dii = { VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL };
+        VkWriteDescriptorSet writes[2] = {
+            { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = dset, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &dbi },
+            { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = dset, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &dii },
+        };
+        dev->update_dsets(dev->device, 2, writes, 0, NULL);
+
+        VkImageMemoryBarrier bar = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+            .oldLayout = dstLayout, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = img->image,
+            .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, mip, 1, cur_layer, 1 },
+        };
+        dev->cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, NULL, 0, NULL, 1, &bar);
+
+        dev->cmd_bind_pipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
+        dev->cmd_bind_dsets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, dev->bcn_pl, 0, 1, &dset, 0, NULL);
+
+        BCnPushConstants pc = {
+            .src_word_offset = (uint32_t)((reg->bufferOffset + l * layer_stride) / 4ULL),
+            .img_width = w, .img_height = h, .row_stride_blocks = row_blocks,
+            .dst_offset_x = (uint32_t)reg->imageOffset.x, .dst_offset_y = (uint32_t)reg->imageOffset.y,
+            .mode_flags = img->fmt_info.mode_flags,
+        };
+        dev->cmd_push_constants(cmd, dev->bcn_pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+        dev->cmd_dispatch(cmd, (w + 3U) / 4U, (h + 3U) / 4U, 1);
+
+        bar.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        bar.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
+        bar.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+        bar.newLayout = dstLayout;
+        dev->cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                  VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                  0, 0, NULL, 0, NULL, 1, &bar);
+    }
+}
+
+static VKAPI_ATTR void VKAPI_CALL bcn_CmdCopyBufferToImage(
+    VkCommandBuffer cmd, VkBuffer srcBuffer, VkImage dstImage, VkImageLayout dstLayout,
+    uint32_t regionCount, const VkBufferImageCopy* pRegions) {
+    DeviceData dev;
+    if (!get_dev(cmd, &dev)) return;
+    TrackedBCnImage img;
+    if (!find_tracked(dev.key, dstImage, &img)) {
+        if (dev.cmd_copy_buf_to_img) dev.cmd_copy_buf_to_img(cmd, srcBuffer, dstImage, dstLayout, regionCount, pRegions);
+        return;
+    }
+    if (!ensure_pipeline(dev.key, img.fmt_info.family, &dev)) return;
+    for (uint32_t r = 0; r < regionCount; ++r) dispatch_region(cmd, &dev, &img, srcBuffer, dstLayout, &pRegions[r]);
+}
+
+static VKAPI_ATTR void VKAPI_CALL bcn_CmdCopyBufferToImage2(
+    VkCommandBuffer cmd, const VkCopyBufferToImageInfo2* info) {
+    if (!info) return;
+    DeviceData dev;
+    if (!get_dev(cmd, &dev)) return;
+    TrackedBCnImage img;
+    if (!find_tracked(dev.key, info->dstImage, &img)) {
+        if (dev.cmd_copy_buf_to_img2) dev.cmd_copy_buf_to_img2(cmd, info);
+        else if (dev.cmd_copy_buf_to_img2_khr) dev.cmd_copy_buf_to_img2_khr(cmd, info);
+        return;
+    }
+    if (!ensure_pipeline(dev.key, img.fmt_info.family, &dev)) return;
+    for (uint32_t r = 0; r < info->regionCount; ++r) {
+        const VkBufferImageCopy2* r2 = &info->pRegions[r];
+        VkBufferImageCopy r1 = { r2->bufferOffset, r2->bufferRowLength, r2->bufferImageHeight, r2->imageSubresource, r2->imageOffset, r2->imageExtent };
+        dispatch_region(cmd, &dev, &img, info->srcBuffer, info->dstImageLayout, &r1);
+    }
+}
+
+static VKAPI_ATTR void VKAPI_CALL bcn_CmdDrawMultiEXT(
+    VkCommandBuffer cmd, uint32_t drawCount, const VkMultiDrawInfoEXT* pVertexInfo,
+    uint32_t instanceCount, uint32_t firstInstance, uint32_t stride) {
+    if (!drawCount || !pVertexInfo) return;
+    DeviceData dev;
+    if (!get_dev(cmd, &dev) || !dev.cmd_draw) return;
+    const uint8_t* p = (const uint8_t*)pVertexInfo;
+    for (uint32_t i = 0; i < drawCount; ++i) {
+        const VkMultiDrawInfoEXT* info = (const VkMultiDrawInfoEXT*)(p + (size_t)i * stride);
+        dev.cmd_draw(cmd, info->vertexCount, instanceCount, info->firstVertex, firstInstance);
+    }
+}
+
+static VKAPI_ATTR void VKAPI_CALL bcn_CmdDrawMultiIndexedEXT(
+    VkCommandBuffer cmd, uint32_t drawCount, const VkMultiDrawIndexedInfoEXT* pIndexInfo,
+    uint32_t instanceCount, uint32_t firstInstance, uint32_t stride, const int32_t* pVertexOffset) {
+    if (!drawCount || !pIndexInfo) return;
+    DeviceData dev;
+    if (!get_dev(cmd, &dev) || !dev.cmd_draw_indexed) return;
+    const uint8_t* p = (const uint8_t*)pIndexInfo;
+    for (uint32_t i = 0; i < drawCount; ++i) {
+        const VkMultiDrawIndexedInfoEXT* info = (const VkMultiDrawIndexedInfoEXT*)(p + (size_t)i * stride);
+        dev.cmd_draw_indexed(cmd, info->indexCount, instanceCount, info->firstIndex,
+                             pVertexOffset ? *pVertexOffset : info->vertexOffset, firstInstance);
+    }
+}
+
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL bcn_GetDeviceProcAddr(VkDevice device, const char* pName) {
+    if (!pName) return NULL;
+    if (strcmp(pName, "vkGetDeviceProcAddr") == 0) return (PFN_vkVoidFunction)bcn_GetDeviceProcAddr;
+    if (strcmp(pName, "vkDestroyDevice") == 0) return (PFN_vkVoidFunction)bcn_DestroyDevice;
+    if (strcmp(pName, "vkCreateBuffer") == 0) return (PFN_vkVoidFunction)bcn_CreateBuffer;
+    if (strcmp(pName, "vkCreateImage") == 0) return (PFN_vkVoidFunction)bcn_CreateImage;
+    if (strcmp(pName, "vkDestroyImage") == 0) return (PFN_vkVoidFunction)bcn_DestroyImage;
+    if (strcmp(pName, "vkCreateImageView") == 0) return (PFN_vkVoidFunction)bcn_CreateImageView;
+    if (strcmp(pName, "vkCmdCopyBufferToImage") == 0) return (PFN_vkVoidFunction)bcn_CmdCopyBufferToImage;
+    if (strcmp(pName, "vkCmdCopyBufferToImage2") == 0 || strcmp(pName, "vkCmdCopyBufferToImage2KHR") == 0)
+        return (PFN_vkVoidFunction)bcn_CmdCopyBufferToImage2;
+    if (strcmp(pName, "vkCmdDrawMultiEXT") == 0) return (PFN_vkVoidFunction)bcn_CmdDrawMultiEXT;
+    if (strcmp(pName, "vkCmdDrawMultiIndexedEXT") == 0) return (PFN_vkVoidFunction)bcn_CmdDrawMultiIndexedEXT;
+    DeviceData dev;
+    if (get_dev(device, &dev) && dev.next_gdpa) return dev.next_gdpa(device, pName);
+    return NULL;
+}
+
+/* ==================== Wrapped Instance Functions ==================== */
+
+static void patch_f2(VkPhysicalDeviceFeatures2* f2) {
+    if (!f2) return;
+    f2->features.textureCompressionBC = VK_TRUE;
+    for (VkBaseOutStructure* n = (VkBaseOutStructure*)f2->pNext; n; n = n->pNext) {
+        if (n->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTI_DRAW_FEATURES_EXT)
+            ((VkPhysicalDeviceMultiDrawFeaturesEXT*)n)->multiDraw = VK_TRUE;
+    }
+}
+
+static void patch_p2(VkPhysicalDeviceProperties2* p2) {
+    if (!p2) return;
+    for (VkBaseOutStructure* n = (VkBaseOutStructure*)p2->pNext; n; n = n->pNext) {
+        if (n->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTI_DRAW_PROPERTIES_EXT) {
+            VkPhysicalDeviceMultiDrawPropertiesEXT* md = (VkPhysicalDeviceMultiDrawPropertiesEXT*)n;
+            if (md->maxMultiDrawCount == 0) md->maxMultiDrawCount = 2048;
+        }
+    }
+}
+
+static void patch_fmt_props(VkFormat fmt, VkFormatProperties* fp) {
+    BCnFormatInfo info;
+    if (!fp || !get_bcn_format_info(fmt, &info)) return;
+    fp->optimalTilingFeatures |=
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT |
+        VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT |
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL bcn_EnumerateDeviceExtensionProperties(
+    VkPhysicalDevice phys, const char* pLayerName, uint32_t* pCount, VkExtensionProperties* pProps) {
+    InstanceData inst;
+    if (!get_inst(phys, &inst) || !inst.enum_dev_exts) return VK_ERROR_INITIALIZATION_FAILED;
+    if (pLayerName != NULL) return inst.enum_dev_exts(phys, pLayerName, pCount, pProps);
+
+    uint32_t dc = 0;
+    VkResult res = inst.enum_dev_exts(phys, NULL, &dc, NULL);
+    if (res != VK_SUCCESS) return res;
+    VkExtensionProperties* exts = dc ? (VkExtensionProperties*)malloc(sizeof(VkExtensionProperties) * dc) : NULL;
+    if (dc && !exts) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    if (dc) {
+        res = inst.enum_dev_exts(phys, NULL, &dc, exts);
+        if (res != VK_SUCCESS && res != VK_INCOMPLETE) { free(exts); return res; }
+    }
+    bool has_md = false;
+    for (uint32_t i = 0; i < dc; ++i)
+        if (strcmp(exts[i].extensionName, VK_EXT_MULTI_DRAW_EXTENSION_NAME) == 0) { has_md = true; break; }
+    uint32_t total = dc + (has_md ? 0u : 1u);
+    if (!pProps) { *pCount = total; free(exts); return VK_SUCCESS; }
+    uint32_t cap = *pCount;
+    uint32_t copy = dc < cap ? dc : cap;
+    if (copy) memcpy(pProps, exts, sizeof(VkExtensionProperties) * copy);
+    uint32_t written = copy;
+    if (!has_md && written < cap) {
+        memset(&pProps[written], 0, sizeof(VkExtensionProperties));
+        strncpy(pProps[written].extensionName, VK_EXT_MULTI_DRAW_EXTENSION_NAME, VK_MAX_EXTENSION_NAME_SIZE - 1);
+        pProps[written].specVersion = 1;
+        written++;
+    }
+    *pCount = written;
+    free(exts);
+    return (written < total) ? VK_INCOMPLETE : VK_SUCCESS;
+}
+
+static VKAPI_ATTR void VKAPI_CALL bcn_GetPhysicalDeviceFeatures(VkPhysicalDevice phys, VkPhysicalDeviceFeatures* f) {
+    InstanceData inst;
+    if (get_inst(phys, &inst) && inst.get_phys_features) inst.get_phys_features(phys, f);
+    if (f) f->textureCompressionBC = VK_TRUE;
+}
+
+static VKAPI_ATTR void VKAPI_CALL bcn_GetPhysicalDeviceFeatures2(VkPhysicalDevice phys, VkPhysicalDeviceFeatures2* f) {
+    InstanceData inst;
+    if (get_inst(phys, &inst) && inst.get_phys_features2) inst.get_phys_features2(phys, f);
+    patch_f2(f);
+}
+
+static VKAPI_ATTR void VKAPI_CALL bcn_GetPhysicalDeviceProperties2(VkPhysicalDevice phys, VkPhysicalDeviceProperties2* p) {
+    InstanceData inst;
+    if (get_inst(phys, &inst) && inst.get_phys_props2) inst.get_phys_props2(phys, p);
+    patch_p2(p);
+}
+
+static VKAPI_ATTR void VKAPI_CALL bcn_GetPhysicalDeviceFormatProperties(VkPhysicalDevice phys, VkFormat fmt, VkFormatProperties* fp) {
+    InstanceData inst;
+    if (get_inst(phys, &inst) && inst.get_phys_fmt_props) inst.get_phys_fmt_props(phys, fmt, fp);
+    patch_fmt_props(fmt, fp);
+}
+
+static VKAPI_ATTR void VKAPI_CALL bcn_GetPhysicalDeviceFormatProperties2(VkPhysicalDevice phys, VkFormat fmt, VkFormatProperties2* fp) {
+    InstanceData inst;
+    if (get_inst(phys, &inst) && inst.get_phys_fmt_props2) inst.get_phys_fmt_props2(phys, fmt, fp);
+    if (fp) patch_fmt_props(fmt, &fp->formatProperties);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateDevice(
+    VkPhysicalDevice phys, const VkDeviceCreateInfo* ci, const VkAllocationCallbacks* alloc, VkDevice* pDev) {
+    InstanceData inst;
+    if (!get_inst(phys, &inst) || !inst.create_device) return VK_ERROR_INITIALIZATION_FAILED;
+
+    VkDeviceCreateInfo mod = *ci;
+    VkPhysicalDeviceFeatures mod_f;
+    if (ci->pEnabledFeatures && ci->pEnabledFeatures->textureCompressionBC == VK_TRUE) {
+        mod_f = *ci->pEnabledFeatures;
+        mod_f.textureCompressionBC = VK_FALSE;
+        mod.pEnabledFeatures = &mod_f;
+    }
+    VkPhysicalDeviceFeatures2* patched[8]; int pcnt = 0;
+    for (VkBaseOutStructure* n = (VkBaseOutStructure*)ci->pNext; n; n = n->pNext) {
+        if (n->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2) {
+            VkPhysicalDeviceFeatures2* f2 = (VkPhysicalDeviceFeatures2*)n;
+            if (f2->features.textureCompressionBC == VK_TRUE && pcnt < 8) {
+                f2->features.textureCompressionBC = VK_FALSE;
+                patched[pcnt++] = f2;
+            }
+        }
+    }
+    const char** fexts = NULL; uint32_t fc = 0;
+    if (ci->enabledExtensionCount && ci->ppEnabledExtensionNames) {
+        fexts = (const char**)malloc(sizeof(const char*) * ci->enabledExtensionCount);
+        for (uint32_t i = 0; i < ci->enabledExtensionCount; ++i) {
+            const char* e = ci->ppEnabledExtensionNames[i];
+            if (!e || strcmp(e, VK_EXT_MULTI_DRAW_EXTENSION_NAME) == 0) continue;
+            fexts[fc++] = e;
+        }
+        mod.enabledExtensionCount = fc;
+        mod.ppEnabledExtensionNames = fexts;
+    }
+
+    VkResult res = inst.create_device(phys, &mod, alloc, pDev);
+    free(fexts);
+    for (int i = 0; i < pcnt; ++i) patched[i]->features.textureCompressionBC = VK_TRUE;
+
+    if (res == VK_SUCCESS && pDev && *pDev) {
+        VkDevice d = *pDev;
+        PFN_vkGetDeviceProcAddr gdpa = inst.next_gdpa_inst;
+        DeviceData dev;
+        memset(&dev, 0, sizeof(dev));
+        dev.key = get_key(d); dev.device = d; dev.next_gdpa = gdpa;
+        dev.destroy_device = (PFN_vkDestroyDevice)gdpa(d, "vkDestroyDevice");
+        dev.cmd_draw = (PFN_vkCmdDraw)gdpa(d, "vkCmdDraw");
+        dev.cmd_draw_indexed = (PFN_vkCmdDrawIndexed)gdpa(d, "vkCmdDrawIndexed");
+        dev.create_buffer = (PFN_vkCreateBuffer)gdpa(d, "vkCreateBuffer");
+        dev.create_image = (PFN_vkCreateImage)gdpa(d, "vkCreateImage");
+        dev.destroy_image = (PFN_vkDestroyImage)gdpa(d, "vkDestroyImage");
+        dev.create_image_view = (PFN_vkCreateImageView)gdpa(d, "vkCreateImageView");
+        dev.destroy_image_view = (PFN_vkDestroyImageView)gdpa(d, "vkDestroyImageView");
+        dev.create_shader_module = (PFN_vkCreateShaderModule)gdpa(d, "vkCreateShaderModule");
+        dev.destroy_shader_module = (PFN_vkDestroyShaderModule)gdpa(d, "vkDestroyShaderModule");
+        dev.create_dsl = (PFN_vkCreateDescriptorSetLayout)gdpa(d, "vkCreateDescriptorSetLayout");
+        dev.destroy_dsl = (PFN_vkDestroyDescriptorSetLayout)gdpa(d, "vkDestroyDescriptorSetLayout");
+        dev.create_pl = (PFN_vkCreatePipelineLayout)gdpa(d, "vkCreatePipelineLayout");
+        dev.destroy_pl = (PFN_vkDestroyPipelineLayout)gdpa(d, "vkDestroyPipelineLayout");
+        dev.create_compute_pipelines = (PFN_vkCreateComputePipelines)gdpa(d, "vkCreateComputePipelines");
+        dev.destroy_pipeline = (PFN_vkDestroyPipeline)gdpa(d, "vkDestroyPipeline");
+        dev.create_dpool = (PFN_vkCreateDescriptorPool)gdpa(d, "vkCreateDescriptorPool");
+        dev.destroy_dpool = (PFN_vkDestroyDescriptorPool)gdpa(d, "vkDestroyDescriptorPool");
+        dev.alloc_dsets = (PFN_vkAllocateDescriptorSets)gdpa(d, "vkAllocateDescriptorSets");
+        dev.update_dsets = (PFN_vkUpdateDescriptorSets)gdpa(d, "vkUpdateDescriptorSets");
+        dev.cmd_bind_pipeline = (PFN_vkCmdBindPipeline)gdpa(d, "vkCmdBindPipeline");
+        dev.cmd_bind_dsets = (PFN_vkCmdBindDescriptorSets)gdpa(d, "vkCmdBindDescriptorSets");
+        dev.cmd_push_constants = (PFN_vkCmdPushConstants)gdpa(d, "vkCmdPushConstants");
+        dev.cmd_dispatch = (PFN_vkCmdDispatch)gdpa(d, "vkCmdDispatch");
+        dev.cmd_pipeline_barrier = (PFN_vkCmdPipelineBarrier)gdpa(d, "vkCmdPipelineBarrier");
+        dev.cmd_copy_buf_to_img = (PFN_vkCmdCopyBufferToImage)gdpa(d, "vkCmdCopyBufferToImage");
+        dev.cmd_copy_buf_to_img2 = (PFN_vkCmdCopyBufferToImage2)gdpa(d, "vkCmdCopyBufferToImage2");
+        dev.cmd_copy_buf_to_img2_khr = (PFN_vkCmdCopyBufferToImage2KHR)gdpa(d, "vkCmdCopyBufferToImage2KHR");
+        store_dev(&dev);
+    }
+    return res;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateInstance(
+    const VkInstanceCreateInfo* ci, const VkAllocationCallbacks* alloc, VkInstance* pInst) {
+    if (!g_real_create_instance) return VK_ERROR_INITIALIZATION_FAILED;
+    VkResult res = g_real_create_instance(ci, alloc, pInst);
+    if (res == VK_SUCCESS && pInst && *pInst) {
+        VkInstance inst = *pInst;
+        InstanceData d;
+        memset(&d, 0, sizeof(d));
+        d.key = get_key(inst);
+        d.next_gipa = g_real_gipa;
+        d.next_gdpa_inst = (PFN_vkGetDeviceProcAddr)g_real_gipa(inst, "vkGetDeviceProcAddr");
+        d.destroy_instance = (PFN_vkDestroyInstance)g_real_gipa(inst, "vkDestroyInstance");
+        d.enum_dev_exts = (PFN_vkEnumerateDeviceExtensionProperties)g_real_gipa(inst, "vkEnumerateDeviceExtensionProperties");
+        d.create_device = (PFN_vkCreateDevice)g_real_gipa(inst, "vkCreateDevice");
+        d.get_phys_features = (PFN_vkGetPhysicalDeviceFeatures)g_real_gipa(inst, "vkGetPhysicalDeviceFeatures");
+        d.get_phys_features2 = (PFN_vkGetPhysicalDeviceFeatures2)g_real_gipa(inst, "vkGetPhysicalDeviceFeatures2");
+        d.get_phys_features2_khr = (PFN_vkGetPhysicalDeviceFeatures2KHR)g_real_gipa(inst, "vkGetPhysicalDeviceFeatures2KHR");
+        d.get_phys_props2 = (PFN_vkGetPhysicalDeviceProperties2)g_real_gipa(inst, "vkGetPhysicalDeviceProperties2");
+        d.get_phys_props2_khr = (PFN_vkGetPhysicalDeviceProperties2KHR)g_real_gipa(inst, "vkGetPhysicalDeviceProperties2KHR");
+        d.get_phys_fmt_props = (PFN_vkGetPhysicalDeviceFormatProperties)g_real_gipa(inst, "vkGetPhysicalDeviceFormatProperties");
+        d.get_phys_fmt_props2 = (PFN_vkGetPhysicalDeviceFormatProperties2)g_real_gipa(inst, "vkGetPhysicalDeviceFormatProperties2");
+        d.get_phys_fmt_props2_khr = (PFN_vkGetPhysicalDeviceFormatProperties2KHR)g_real_gipa(inst, "vkGetPhysicalDeviceFormatProperties2KHR");
+        store_inst(&d);
+    }
+    return res;
+}
+
+static VKAPI_ATTR void VKAPI_CALL bcn_DestroyInstance(VkInstance inst, const VkAllocationCallbacks* alloc) {
+    InstanceData d;
+    if (get_inst(inst, &d)) {
+        remove_inst(inst);
+        if (d.destroy_instance) d.destroy_instance(inst, alloc);
+    }
+}
+
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL bcn_GetInstanceProcAddr(VkInstance inst, const char* pName) {
+    if (!pName) return NULL;
+    if (strcmp(pName, "vkGetInstanceProcAddr") == 0) return (PFN_vkVoidFunction)bcn_GetInstanceProcAddr;
+    if (strcmp(pName, "vkCreateInstance") == 0) return (PFN_vkVoidFunction)bcn_CreateInstance;
+    if (strcmp(pName, "vkDestroyInstance") == 0) return (PFN_vkVoidFunction)bcn_DestroyInstance;
+    if (strcmp(pName, "vkEnumerateDeviceExtensionProperties") == 0) return (PFN_vkVoidFunction)bcn_EnumerateDeviceExtensionProperties;
+    if (strcmp(pName, "vkCreateDevice") == 0) return (PFN_vkVoidFunction)bcn_CreateDevice;
+    if (strcmp(pName, "vkGetPhysicalDeviceFeatures") == 0) return (PFN_vkVoidFunction)bcn_GetPhysicalDeviceFeatures;
+    if (strcmp(pName, "vkGetPhysicalDeviceFeatures2") == 0 || strcmp(pName, "vkGetPhysicalDeviceFeatures2KHR") == 0)
+        return (PFN_vkVoidFunction)bcn_GetPhysicalDeviceFeatures2;
+    if (strcmp(pName, "vkGetPhysicalDeviceProperties2") == 0 || strcmp(pName, "vkGetPhysicalDeviceProperties2KHR") == 0)
+        return (PFN_vkVoidFunction)bcn_GetPhysicalDeviceProperties2;
+    if (strcmp(pName, "vkGetPhysicalDeviceFormatProperties") == 0) return (PFN_vkVoidFunction)bcn_GetPhysicalDeviceFormatProperties;
+    if (strcmp(pName, "vkGetPhysicalDeviceFormatProperties2") == 0 || strcmp(pName, "vkGetPhysicalDeviceFormatProperties2KHR") == 0)
+        return (PFN_vkVoidFunction)bcn_GetPhysicalDeviceFormatProperties2;
+    if (strcmp(pName, "vkGetDeviceProcAddr") == 0) return (PFN_vkVoidFunction)bcn_GetDeviceProcAddr;
+    if (strcmp(pName, "vkDestroyDevice") == 0) return (PFN_vkVoidFunction)bcn_DestroyDevice;
+    if (strcmp(pName, "vkCreateBuffer") == 0) return (PFN_vkVoidFunction)bcn_CreateBuffer;
+    if (strcmp(pName, "vkCreateImage") == 0) return (PFN_vkVoidFunction)bcn_CreateImage;
+    if (strcmp(pName, "vkDestroyImage") == 0) return (PFN_vkVoidFunction)bcn_DestroyImage;
+    if (strcmp(pName, "vkCreateImageView") == 0) return (PFN_vkVoidFunction)bcn_CreateImageView;
+    if (strcmp(pName, "vkCmdCopyBufferToImage") == 0) return (PFN_vkVoidFunction)bcn_CmdCopyBufferToImage;
+    if (strcmp(pName, "vkCmdCopyBufferToImage2") == 0 || strcmp(pName, "vkCmdCopyBufferToImage2KHR") == 0)
+        return (PFN_vkVoidFunction)bcn_CmdCopyBufferToImage2;
+    if (strcmp(pName, "vkCmdDrawMultiEXT") == 0) return (PFN_vkVoidFunction)bcn_CmdDrawMultiEXT;
+    if (strcmp(pName, "vkCmdDrawMultiIndexedEXT") == 0) return (PFN_vkVoidFunction)bcn_CmdDrawMultiIndexedEXT;
+    return g_real_gipa ? g_real_gipa(inst, pName) : NULL;
+}
+
+HIDDEN void
+panvk_bcn_wrap_hal_device(hwvulkan_device_t *hal_dev)
+{
+    const char *env = getenv("PANVK_BCN");
+    if (env && strcmp(env, "0") == 0)
+        return;
+
+    g_real_gipa = hal_dev->GetInstanceProcAddr;
+    g_real_create_instance = hal_dev->CreateInstance;
+    hal_dev->CreateInstance = bcn_CreateInstance;
+    hal_dev->GetInstanceProcAddr = bcn_GetInstanceProcAddr;
+}

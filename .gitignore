@@ -1,0 +1,8 @@
+*.o
+*.raw.spv
+*.spv
+build*/
+mesa/
+*.log
+*.ppm
+.DS_Store

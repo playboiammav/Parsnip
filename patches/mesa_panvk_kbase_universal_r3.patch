@@ -1,0 +1,2208 @@
+diff --git a/src/panfrost/lib/kmod/meson.build b/src/panfrost/lib/kmod/meson.build
+index 20ee6db..2b830ed 100644
+--- a/src/panfrost/lib/kmod/meson.build
++++ b/src/panfrost/lib/kmod/meson.build
+@@ -5,6 +5,7 @@ libpankmod_lib_args = [no_override_init_args]
+ libpankmod_lib_link_with = []
+ libpankmod_lib_inc = []
+ libpankmod_lib_code = [
++  'kbase_kmod.c',
+   'pan_kmod.c',
+   'panfrost_kmod.c',
+   'panthor_kmod.c',
+diff --git a/src/panfrost/lib/kmod/pan_kmod.c b/src/panfrost/lib/kmod/pan_kmod.c
+index 141bb49..354da4b 100644
+--- a/src/panfrost/lib/kmod/pan_kmod.c
++++ b/src/panfrost/lib/kmod/pan_kmod.c
+@@ -12,6 +12,7 @@
+ #include "pan_kmod.h"
+ #include "pan_kmod_backend.h"
+ 
++extern const struct pan_kmod_ops kbase_kmod_ops;
+ extern const struct pan_kmod_ops panfrost_kmod_ops;
+ extern const struct pan_kmod_ops panthor_kmod_ops;
+ #ifdef HAVE_PANFROST_VDRM
+@@ -23,6 +24,10 @@ static const struct backend {
+    const char *name;
+    const struct pan_kmod_ops *ops;
+ } backends[] = {
++   {
++      "kbase",
++      &kbase_kmod_ops,
++   },
+    {
+       "panfrost",
+       &panfrost_kmod_ops,
+diff --git a/src/panfrost/lib/kmod/pan_kmod.h b/src/panfrost/lib/kmod/pan_kmod.h
+index e63c7c6..a8cb355 100644
+--- a/src/panfrost/lib/kmod/pan_kmod.h
++++ b/src/panfrost/lib/kmod/pan_kmod.h
+@@ -631,10 +631,13 @@ struct pan_kmod_dev {
+    void *user_priv;
+ };
+ 
++int pan_kmod_kbase_ioctl(int fd, unsigned long op, void *arg);
++bool pan_kmod_is_kbase_fd(int fd);
++
+ #define pan_kmod_ioctl(fd, op, arg)                                          \
+    ({                                                                        \
+       PAN_TRACE_SCOPE(PAN_TRACE_LIB_KMOD, "pan_kmod_ioctl op=" #op);         \
+-      drmIoctl(fd, op, arg);                                                 \
++      pan_kmod_kbase_ioctl(fd, op, arg);                                     \
+    })
+ 
+ struct pan_kmod_dev *
+diff --git a/src/panfrost/libpan/draw_helper.cl b/src/panfrost/libpan/draw_helper.cl
+index 0c18596..fc11f2b 100644
+--- a/src/panfrost/libpan/draw_helper.cl
++++ b/src/panfrost/libpan/draw_helper.cl
+@@ -631,4 +631,108 @@ panlib_draw_index_minmax_search_helper(global uint8_t *index_buffer_ptr,
+    atomic_fetch_min(min_ptr, local_min);
+    atomic_fetch_max(max_ptr, local_max);
+ }
++#elif PAN_ARCH == 9
++
++KERNEL(1)
++panlib_v9_draw_indirect(constant VkDrawIndirectCommand *cmd,
++                        global uint8_t *job,
++                        global uint32_t *first_vertex_sysval,
++                        global uint32_t *base_instance_sysval)
++{
++   const uint32_t vertex_count = cmd->vertexCount;
++   const uint32_t instance_count = cmd->instanceCount;
++   const uint32_t first_vertex = cmd->firstVertex;
++   const uint32_t first_instance = cmd->firstInstance;
++
++   const bool is_no_op = vertex_count == 0 || instance_count == 0;
++   struct mali_job_header_packed job_header;
++   pan_pack(&job_header, JOB_HEADER, cfg) {
++      cfg.type = is_no_op ? MALI_JOB_TYPE_NULL : MALI_JOB_TYPE_MALLOC_VERTEX;
++   }
++   pan_merge((global struct mali_job_header_packed *)job, &job_header, JOB_HEADER);
++
++   if (is_no_op)
++      return;
++
++   global struct mali_primitive_packed *prim =
++      (global struct mali_primitive_packed *)(job + pan_section_offset(
++                                                       MALLOC_VERTEX_JOB,
++                                                       PRIMITIVE));
++   pan_unpack(prim, PRIMITIVE, unpacked_prim);
++   pan_pack(prim, PRIMITIVE, cfg) {
++      memcpy(&cfg, &unpacked_prim, sizeof(cfg));
++      cfg.index_count = vertex_count;
++      cfg.base_vertex_offset = (int32_t)first_vertex;
++   }
++
++   global struct mali_count_packed *inst =
++      (global struct mali_count_packed *)(job + pan_section_offset(
++                                                   MALLOC_VERTEX_JOB,
++                                                   INSTANCE_COUNT));
++   pan_pack(inst, COUNT, cfg) {
++      cfg.count = instance_count;
++   }
++
++   if (first_vertex_sysval)
++      *first_vertex_sysval = first_vertex;
++   if (base_instance_sysval)
++      *base_instance_sysval = first_instance;
++}
++
++KERNEL(1)
++panlib_v9_draw_indexed_indirect(constant VkDrawIndexedIndirectCommand *cmd,
++                                uint64_t ib_dev_addr,
++                                uint32_t index_size,
++                                global uint8_t *job,
++                                global uint32_t *first_vertex_sysval,
++                                global uint32_t *base_instance_sysval)
++{
++   const uint32_t index_count = cmd->indexCount;
++   const uint32_t instance_count = cmd->instanceCount;
++   const uint32_t first_index = cmd->firstIndex;
++   const int32_t vertex_offset = cmd->vertexOffset;
++   const uint32_t first_instance = cmd->firstInstance;
++
++   const bool is_no_op = index_count == 0 || instance_count == 0;
++   struct mali_job_header_packed job_header;
++   pan_pack(&job_header, JOB_HEADER, cfg) {
++      cfg.type = is_no_op ? MALI_JOB_TYPE_NULL : MALI_JOB_TYPE_MALLOC_VERTEX;
++   }
++   pan_merge((global struct mali_job_header_packed *)job, &job_header, JOB_HEADER);
++
++   if (is_no_op)
++      return;
++
++   global struct mali_primitive_packed *prim =
++      (global struct mali_primitive_packed *)(job + pan_section_offset(
++                                                       MALLOC_VERTEX_JOB,
++                                                       PRIMITIVE));
++   pan_unpack(prim, PRIMITIVE, unpacked_prim);
++   pan_pack(prim, PRIMITIVE, cfg) {
++      memcpy(&cfg, &unpacked_prim, sizeof(cfg));
++      cfg.index_count = index_count;
++      cfg.base_vertex_offset = vertex_offset;
++   }
++
++   global struct mali_count_packed *inst =
++      (global struct mali_count_packed *)(job + pan_section_offset(
++                                                   MALLOC_VERTEX_JOB,
++                                                   INSTANCE_COUNT));
++   pan_pack(inst, COUNT, cfg) {
++      cfg.count = instance_count;
++   }
++
++   global struct mali_indices_packed *indices =
++      (global struct mali_indices_packed *)(job + pan_section_offset(
++                                                     MALLOC_VERTEX_JOB,
++                                                     INDICES));
++   pan_pack(indices, INDICES, cfg) {
++      cfg.address = ib_dev_addr + (uint64_t)first_index * index_size;
++   }
++
++   if (first_vertex_sysval)
++      *first_vertex_sysval = (uint32_t)vertex_offset;
++   if (base_instance_sysval)
++      *base_instance_sysval = first_instance;
++}
+ #endif
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
+index 634e828..e3b9d5c 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
+@@ -68,8 +68,13 @@ cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
+    VkResult result;
+ 
+    /* If there's no compute shader, we can skip the dispatch. */
++#if PAN_ARCH >= 9
++   if (!panvk_priv_mem_check_alloc(cs->spd))
++      return;
++#else
+    if (!panvk_priv_mem_check_alloc(cs->rsd))
+       return;
++#endif
+ 
+    panvk_per_arch(cmd_close_batch)(cmdbuf);
+    struct panvk_batch *batch = panvk_per_arch(cmd_open_batch)(cmdbuf);
+@@ -96,6 +101,26 @@ cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
+ 
+    if (compute_state_dirty(cmdbuf, CS) ||
+        compute_state_dirty(cmdbuf, DESC_STATE)) {
++#if PAN_ARCH >= 9
++      uint32_t desc_count = cs_desc_info->dyn_bufs.count + 1;
++      struct pan_ptr driver_set = panvk_cmd_alloc_dev_mem(
++         cmdbuf, desc, desc_count * PANVK_DESCRIPTOR_SIZE, PANVK_DESCRIPTOR_SIZE);
++      if (!driver_set.gpu)
++         return;
++      struct panvk_opaque_desc *descs = driver_set.cpu;
++      pan_cast_and_pack(&descs[0], SAMPLER, cfg) {
++         cfg.clamp_integer_array_indices = false;
++      }
++      panvk_per_arch(cmd_fill_dyn_bufs)(desc_state, cs_desc_info,
++                                        (struct mali_buffer_packed *)(&descs[1]));
++      cs_desc_state->driver_set.dev_addr = driver_set.gpu;
++      cs_desc_state->driver_set.size = desc_count * PANVK_DESCRIPTOR_SIZE;
++
++      result = panvk_per_arch(cmd_prepare_shader_res_table)(
++         cmdbuf, desc_state, cs_desc_info, cs_desc_state, 1);
++      if (result != VK_SUCCESS)
++         return;
++#else
+       result = panvk_per_arch(cmd_prepare_shader_desc_tables)(
+          cmdbuf, desc_state, cs_desc_info, true, cs_desc_state);
+       if (result != VK_SUCCESS)
+@@ -114,6 +139,7 @@ cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
+ 
+       if (copy_desc_job.cpu)
+          util_dynarray_append(&batch->jobs, copy_desc_job.cpu);
++#endif
+    }
+ 
+    panvk_per_arch(cmd_prepare_dispatch_sysvals)(cmdbuf, info);
+@@ -131,6 +157,24 @@ cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
+ 
+    util_dynarray_append(&batch->jobs, job.cpu);
+ 
++#if PAN_ARCH >= 9
++   pan_section_pack(job.cpu, COMPUTE_JOB, PAYLOAD, cfg) {
++      cfg.workgroup_size_x = cs->cs.local_size.x;
++      cfg.workgroup_size_y = cs->cs.local_size.y;
++      cfg.workgroup_size_z = cs->cs.local_size.z;
++      cfg.workgroup_count_x = wg_count.x;
++      cfg.workgroup_count_y = wg_count.y;
++      cfg.workgroup_count_z = wg_count.z;
++      cfg.offset_x = info->wg_base.x * cs->cs.local_size.x;
++      cfg.offset_y = info->wg_base.y * cs->cs.local_size.y;
++      cfg.offset_z = info->wg_base.z * cs->cs.local_size.z;
++      cfg.compute.resources = cs_desc_state->res_table;
++      cfg.compute.shader = panvk_priv_mem_dev_addr(cs->spd);
++      cfg.compute.thread_storage = tsd;
++      cfg.compute.fau = cmdbuf->state.compute.push_uniforms;
++      cfg.compute.fau_count = cs->fau.total_count;
++   }
++#else
+    if (!indirect) {
+       pan_pack_work_groups_compute(
+          pan_section_ptr(job.cpu, COMPUTE_JOB, INVOCATION), wg_count.x,
+@@ -155,6 +199,7 @@ cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
+       cfg.textures = cs_desc_state->tables[PANVK_BIFROST_DESC_TABLE_TEXTURE];
+       cfg.samplers = cs_desc_state->tables[PANVK_BIFROST_DESC_TABLE_SAMPLER];
+    }
++#endif
+ 
+    unsigned indirect_dep = 0;
+    if (indirect) {
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+index 0d2dcc9..9ee7880 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+@@ -41,6 +41,8 @@
+ #include "vk_meta.h"
+ #include "vk_pipeline_layout.h"
+ 
++#if PAN_ARCH < 9
++
+ struct panvk_draw_data {
+    struct panvk_draw_info info;
+    unsigned vertex_range;
+@@ -1861,6 +1863,384 @@ panvk_per_arch(CmdDrawIndexedIndirect)(VkCommandBuffer commandBuffer,
+    panvk_cmd_draw_indirect(cmdbuf, &draw);
+ }
+ 
++#else /* PAN_ARCH >= 9: Valhall JM MALLOC_VERTEX_JOB draw path */
++
++static VkResult
++v9_prepare_driver_set(struct panvk_cmd_buffer *cmdbuf,
++                      const struct panvk_descriptor_state *desc_state,
++                      const struct panvk_shader_desc_info *desc_info,
++                      struct panvk_shader_desc_state *shader_desc_state)
++{
++   uint32_t desc_count = desc_info->dyn_bufs.count + 1;
++   struct pan_ptr driver_set = panvk_cmd_alloc_dev_mem(
++      cmdbuf, desc, desc_count * PANVK_DESCRIPTOR_SIZE, PANVK_DESCRIPTOR_SIZE);
++   if (!driver_set.gpu)
++      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++
++   struct panvk_opaque_desc *descs = driver_set.cpu;
++   /* Dummy sampler always comes first (used by TEX_FETCH / txf). */
++   pan_cast_and_pack(&descs[0], SAMPLER, cfg) {
++      cfg.clamp_integer_array_indices = false;
++   }
++   panvk_per_arch(cmd_fill_dyn_bufs)(desc_state, desc_info,
++                                     (struct mali_buffer_packed *)(&descs[1]));
++   shader_desc_state->driver_set.dev_addr = driver_set.gpu;
++   shader_desc_state->driver_set.size = desc_count * PANVK_DESCRIPTOR_SIZE;
++   return VK_SUCCESS;
++}
++
++static void
++panvk_v9_cmd_draw_common(struct panvk_cmd_buffer *cmdbuf, uint32_t count,
++                         uint32_t instanceCount, uint32_t firstVertexOrIndex,
++                         int32_t vertexOffset, uint32_t firstInstance,
++                         bool indexed, uint64_t indirect_cmd_addr)
++{
++   struct panvk_cmd_graphics_state *gfx = &cmdbuf->state.gfx;
++   const struct panvk_shader *vs_shader = gfx->vs.shader;
++   const struct panvk_shader *fs_shader = gfx->fs.shader;
++
++   if (!vs_shader)
++      return;
++
++   if (indexed && gfx->ib.size == 0)
++      return;
++
++   const struct panvk_shader_variant *vs = panvk_hw_vs_variant(vs_shader);
++   const struct panvk_shader_variant *fs =
++      fs_shader ? panvk_shader_only_variant(fs_shader) : NULL;
++
++   if (!cmdbuf->cur_batch)
++      panvk_per_arch(cmd_open_batch)(cmdbuf);
++   struct panvk_batch *batch = cmdbuf->cur_batch;
++
++   VkResult result = VK_SUCCESS;
++   if (!batch->fb.desc.gpu) {
++      result = panvk_per_arch(cmd_alloc_fb_desc)(cmdbuf);
++      if (result != VK_SUCCESS)
++         return;
++   }
++
++   panvk_per_arch(cmd_select_tile_size)(cmdbuf);
++
++   result = panvk_per_arch(cmd_alloc_tls_desc)(cmdbuf, true);
++   if (result != VK_SUCCESS)
++      return;
++
++   result = panvk_per_arch(cmd_prepare_tiler_context)(cmdbuf, 0);
++   if (result != VK_SUCCESS)
++      return;
++
++   batch->tlsinfo.tls.size = MAX2(batch->tlsinfo.tls.size, vs->info.tls_size);
++   if (fs)
++      batch->tlsinfo.tls.size = MAX2(batch->tlsinfo.tls.size, fs->info.tls_size);
++
++   enum mesa_prim prim = panvk_get_client_prim(cmdbuf);
++   struct panvk_draw_info draw_info = {
++      .vertex.base = indexed ? vertexOffset : (int32_t)firstVertexOrIndex,
++      .vertex.count = count,
++      .instance.base = firstInstance,
++      .instance.count = instanceCount,
++      .prim = prim,
++   };
++   if (indexed) {
++      draw_info.index.index_size = gfx->ib.index_size;
++      draw_info.index.offset = firstVertexOrIndex;
++   }
++
++   gfx->desc_state.push_set.consumed = true;
++
++   result = v9_prepare_driver_set(cmdbuf, &gfx->desc_state,
++                                  &vs_shader->desc_info, &gfx->vs.desc);
++   if (result != VK_SUCCESS)
++      return;
++   result = panvk_per_arch(cmd_prepare_shader_res_table)(
++      cmdbuf, &gfx->desc_state, &vs_shader->desc_info, &gfx->vs.desc, 1);
++   if (result != VK_SUCCESS)
++      return;
++
++   if (fs_shader) {
++      result = v9_prepare_driver_set(cmdbuf, &gfx->desc_state,
++                                     &fs_shader->desc_info, &gfx->fs.desc);
++      if (result != VK_SUCCESS)
++         return;
++      result = panvk_per_arch(cmd_prepare_shader_res_table)(
++         cmdbuf, &gfx->desc_state, &fs_shader->desc_info, &gfx->fs.desc, 1);
++      if (result != VK_SUCCESS)
++         return;
++   }
++
++   const struct pan_fb_layout *fb = &gfx->render.fb.layout;
++   uint32_t bd_count = MAX2(fb->rt_count, 1);
++   struct pan_ptr bds = panvk_cmd_alloc_desc_array(cmdbuf, bd_count, BLEND);
++   if (!bds.cpu)
++      return;
++   result = panvk_per_arch(blend_emit_descs)(cmdbuf, bds.cpu);
++   if (result != VK_SUCCESS)
++      return;
++
++   panvk_per_arch(cmd_prepare_draw_sysvals)(cmdbuf, &draw_info, fs);
++
++   struct pan_ptr vs_fau = {0}, fs_fau = {0};
++   result = panvk_per_arch(cmd_prepare_gfx_push_uniforms)(cmdbuf, vs, &vs_fau, 1);
++   if (result != VK_SUCCESS)
++      return;
++
++   if (fs) {
++      result = panvk_per_arch(cmd_prepare_gfx_push_uniforms)(cmdbuf, fs, &fs_fau, 1);
++      if (result != VK_SUCCESS)
++         return;
++   }
++
++   struct pan_ptr zsd = panvk_cmd_alloc_desc(cmdbuf, DEPTH_STENCIL);
++   if (!zsd.cpu)
++      return;
++   pan_cast_and_pack(zsd.cpu, DEPTH_STENCIL, cfg) {
++      cfg.front_compare_function = MALI_FUNC_ALWAYS;
++      cfg.front_stencil_fail = MALI_STENCIL_OP_KEEP;
++      cfg.front_depth_fail = MALI_STENCIL_OP_KEEP;
++      cfg.front_depth_pass = MALI_STENCIL_OP_KEEP;
++      cfg.back_compare_function = MALI_FUNC_ALWAYS;
++      cfg.back_stencil_fail = MALI_STENCIL_OP_KEEP;
++      cfg.back_depth_fail = MALI_STENCIL_OP_KEEP;
++      cfg.back_depth_pass = MALI_STENCIL_OP_KEEP;
++      cfg.depth_function = MALI_FUNC_ALWAYS;
++      cfg.depth_cull_enable = false;
++      cfg.depth_write_enable = false;
++      cfg.stencil_test_enable = false;
++   }
++
++   /* Scissor from dynamic state or framebuffer bounds */
++   uint32_t minx = 0, miny = 0;
++   uint32_t maxx = fb->width_px > 0 ? fb->width_px - 1 : 0;
++   uint32_t maxy = fb->height_px > 0 ? fb->height_px - 1 : 0;
++   const struct vk_viewport_state *vp = &cmdbuf->vk.dynamic_graphics_state.vp;
++   if (vp->scissor_count > 0) {
++      const VkRect2D *sc = &vp->scissors[0];
++      if (sc->offset.x > 0) minx = (uint32_t)sc->offset.x;
++      if (sc->offset.y > 0) miny = (uint32_t)sc->offset.y;
++      if (sc->extent.width > 0)
++         maxx = MIN2(maxx, minx + sc->extent.width - 1);
++      if (sc->extent.height > 0)
++         maxy = MIN2(maxy, miny + sc->extent.height - 1);
++   }
++
++   bool has_var = fs != NULL && panvk_priv_mem_check_alloc(vs->spds.var);
++
++   struct pan_ptr job = panvk_cmd_alloc_desc(cmdbuf, MALLOC_VERTEX_JOB);
++   if (!job.gpu)
++      return;
++
++   enum mali_draw_mode draw_mode = MALI_DRAW_MODE_TRIANGLES;
++   switch (prim) {
++   case MESA_PRIM_POINTS: draw_mode = MALI_DRAW_MODE_POINTS; break;
++   case MESA_PRIM_LINES: draw_mode = MALI_DRAW_MODE_LINES; break;
++   case MESA_PRIM_LINE_STRIP: draw_mode = MALI_DRAW_MODE_LINE_STRIP; break;
++   case MESA_PRIM_TRIANGLES: draw_mode = MALI_DRAW_MODE_TRIANGLES; break;
++   case MESA_PRIM_TRIANGLE_STRIP: draw_mode = MALI_DRAW_MODE_TRIANGLE_STRIP; break;
++   case MESA_PRIM_TRIANGLE_FAN: draw_mode = MALI_DRAW_MODE_TRIANGLE_FAN; break;
++   default: draw_mode = MALI_DRAW_MODE_TRIANGLES; break;
++   }
++
++   enum mali_index_type idx_type = MALI_INDEX_TYPE_NONE;
++   uint64_t indices_addr = 0;
++   if (indexed) {
++      switch (gfx->ib.index_size) {
++      case 1: idx_type = MALI_INDEX_TYPE_UINT8; break;
++      case 2: idx_type = MALI_INDEX_TYPE_UINT16; break;
++      case 4: idx_type = MALI_INDEX_TYPE_UINT32; break;
++      default: idx_type = MALI_INDEX_TYPE_UINT16; break;
++      }
++      indices_addr = gfx->ib.dev_addr + (uint64_t)firstVertexOrIndex * gfx->ib.index_size;
++   }
++
++   pan_section_pack(job.cpu, MALLOC_VERTEX_JOB, PRIMITIVE, cfg) {
++      cfg.draw_mode = draw_mode;
++      cfg.index_count = count;
++      cfg.index_type = idx_type;
++      cfg.base_vertex_offset = indexed ? vertexOffset : (int64_t)firstVertexOrIndex;
++      cfg.secondary_shader = has_var;
++      cfg.low_depth_cull = false;
++      cfg.high_depth_cull = false;
++   }
++
++   pan_section_pack(job.cpu, MALLOC_VERTEX_JOB, INSTANCE_COUNT, cfg) {
++      cfg.count = instanceCount;
++   }
++
++   pan_section_pack(job.cpu, MALLOC_VERTEX_JOB, ALLOCATION, cfg) {
++      if (has_var) {
++         unsigned sz = vs->info.varyings.formats.generic_size_B;
++         cfg.vertex_packet_stride = sz + 16;
++         cfg.vertex_attribute_stride = sz;
++      } else {
++         cfg.vertex_packet_stride = 16;
++         cfg.vertex_attribute_stride = 0;
++      }
++   }
++
++   pan_section_pack(job.cpu, MALLOC_VERTEX_JOB, TILER, cfg) {
++      cfg.address = batch->tiler.ctx.valhall.desc;
++   }
++
++   pan_section_pack(job.cpu, MALLOC_VERTEX_JOB, SCISSOR, cfg) {
++      cfg.scissor_minimum_x = minx;
++      cfg.scissor_minimum_y = miny;
++      cfg.scissor_maximum_x = maxx;
++      cfg.scissor_maximum_y = maxy;
++   }
++
++   pan_section_pack(job.cpu, MALLOC_VERTEX_JOB, PRIMITIVE_SIZE, cfg) {
++      cfg.fixed_sized = 1.0f;
++   }
++
++   pan_section_pack(job.cpu, MALLOC_VERTEX_JOB, INDICES, cfg) {
++      cfg.address = indices_addr;
++   }
++
++   pan_section_pack(job.cpu, MALLOC_VERTEX_JOB, DRAW, cfg) {
++      cfg.vertex_array.packet = true;
++      cfg.minimum_z = 0.0f;
++      cfg.maximum_z = 1.0f;
++      cfg.depth_stencil = zsd.gpu;
++      cfg.flags_1.sample_mask = 0xFFFF;
++      cfg.flags_0.front_face_ccw =
++         cmdbuf->vk.dynamic_graphics_state.rs.front_face == VK_FRONT_FACE_COUNTER_CLOCKWISE;
++      cfg.flags_0.cull_front_face =
++         (cmdbuf->vk.dynamic_graphics_state.rs.cull_mode & VK_CULL_MODE_FRONT_BIT) != 0;
++      cfg.flags_0.cull_back_face =
++         (cmdbuf->vk.dynamic_graphics_state.rs.cull_mode & VK_CULL_MODE_BACK_BIT) != 0;
++      cfg.flags_0.multisample_enable = fb->sample_count > 1;
++      cfg.flags_0.clean_fragment_write = true;
++      cfg.flags_0.pixel_kill_operation = MALI_PIXEL_KILL_FORCE_EARLY;
++      cfg.flags_0.zs_update_operation = MALI_PIXEL_KILL_FORCE_EARLY;
++      cfg.flags_0.allow_forward_pixel_to_kill = true;
++      cfg.flags_0.allow_forward_pixel_to_be_killed = true;
++
++      if (fs) {
++         cfg.blend = bds.gpu;
++         cfg.blend_count = bd_count;
++         cfg.flags_1.render_target_mask =
++            gfx->render.bound_attachments & MESA_VK_RP_ATTACHMENT_ANY_COLOR_BITS;
++         cfg.shader.resources = gfx->fs.desc.res_table;
++         cfg.shader.shader = panvk_priv_mem_dev_addr(fs->spd);
++         cfg.shader.thread_storage = batch->tls.gpu;
++         cfg.shader.fau = fs_fau.gpu;
++         cfg.shader.fau_count = fs->fau.total_count;
++      }
++   }
++
++   pan_section_pack(job.cpu, MALLOC_VERTEX_JOB, POSITION, cfg) {
++      cfg.resources = gfx->vs.desc.res_table;
++      cfg.shader = panvk_priv_mem_dev_addr(
++         prim == MESA_PRIM_POINTS ? vs->spds.pos_points : vs->spds.pos_triangles);
++      cfg.thread_storage = batch->tls.gpu;
++      cfg.fau = vs_fau.gpu;
++      cfg.fau_count = vs->fau.total_count;
++   }
++
++   pan_section_pack(job.cpu, MALLOC_VERTEX_JOB, VARYING, cfg) {
++      if (!has_var)
++         continue;
++      cfg.resources = gfx->vs.desc.res_table;
++      cfg.shader = panvk_priv_mem_dev_addr(vs->spds.var);
++      cfg.thread_storage = batch->tls.gpu;
++      cfg.fau = vs_fau.gpu;
++      cfg.fau_count = vs->fau.total_count;
++   }
++
++   bool indirect = indirect_cmd_addr != 0;
++   unsigned indirect_dep = 0;
++
++   if (indirect) {
++      uint64_t first_vertex_sysval = 0;
++      uint64_t base_instance_sysval = 0;
++      if (shader_uses_sysval(vs, graphics, vs.first_vertex)) {
++         first_vertex_sysval =
++            vs_fau.gpu +
++            shader_remapped_sysval_offset(
++               vs, sysval_offset(graphics, vs.first_vertex));
++      }
++      if (shader_uses_sysval(vs, graphics, vs.base_instance)) {
++         base_instance_sysval =
++            vs_fau.gpu +
++            shader_remapped_sysval_offset(
++               vs, sysval_offset(graphics, vs.base_instance));
++      }
++
++      struct panvk_precomp_ctx precomp_ctx = panvk_per_arch(precomp_cs)(cmdbuf);
++      if (indexed) {
++         panlib_v9_draw_indexed_indirect(
++            &precomp_ctx, panlib_1d(1), PANLIB_BARRIER_JM_SUPPRESS_PREFETCH,
++            indirect_cmd_addr, gfx->ib.dev_addr, gfx->ib.index_size, job.gpu,
++            first_vertex_sysval, base_instance_sysval);
++      } else {
++         panlib_v9_draw_indirect(
++            &precomp_ctx, panlib_1d(1), PANLIB_BARRIER_JM_SUPPRESS_PREFETCH,
++            indirect_cmd_addr, job.gpu,
++            first_vertex_sysval, base_instance_sysval);
++      }
++      indirect_dep = batch->vtc_jc.job_index;
++   }
++
++   util_dynarray_append(&batch->jobs, job.cpu);
++   pan_jc_add_job(&batch->vtc_jc,
++                  indirect ? MALI_JOB_TYPE_NOT_STARTED : MALI_JOB_TYPE_MALLOC_VERTEX,
++                  false, false, 0, indirect_dep, &job, false);
++}
++
++VKAPI_ATTR void VKAPI_CALL
++panvk_per_arch(CmdDraw)(VkCommandBuffer commandBuffer, uint32_t vertexCount,
++                        uint32_t instanceCount, uint32_t firstVertex,
++                        uint32_t firstInstance)
++{
++   VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
++   if (instanceCount == 0 || vertexCount == 0)
++      return;
++   panvk_v9_cmd_draw_common(cmdbuf, vertexCount, instanceCount, firstVertex, 0,
++                            firstInstance, false, 0);
++}
++
++VKAPI_ATTR void VKAPI_CALL
++panvk_per_arch(CmdDrawIndexed)(VkCommandBuffer commandBuffer,
++                               uint32_t indexCount, uint32_t instanceCount,
++                               uint32_t firstIndex, int32_t vertexOffset,
++                               uint32_t firstInstance)
++{
++   VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
++   if (instanceCount == 0 || indexCount == 0)
++      return;
++   panvk_v9_cmd_draw_common(cmdbuf, indexCount, instanceCount, firstIndex,
++                            vertexOffset, firstInstance, true, 0);
++}
++
++VKAPI_ATTR void VKAPI_CALL
++panvk_per_arch(CmdDrawIndirect)(VkCommandBuffer commandBuffer, VkBuffer _buffer,
++                                VkDeviceSize offset, uint32_t drawCount,
++                                uint32_t stride)
++{
++   VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
++   VK_FROM_HANDLE(panvk_buffer, buffer, _buffer);
++   for (uint32_t i = 0; i < drawCount; i++) {
++      uint64_t cmd_addr = panvk_buffer_gpu_ptr(buffer, offset + (uint64_t)i * stride);
++      panvk_v9_cmd_draw_common(cmdbuf, 1, 1, 0, 0, 0, false, cmd_addr);
++   }
++}
++
++VKAPI_ATTR void VKAPI_CALL
++panvk_per_arch(CmdDrawIndexedIndirect)(VkCommandBuffer commandBuffer,
++                                       VkBuffer _buffer, VkDeviceSize offset,
++                                       uint32_t drawCount, uint32_t stride)
++{
++   VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
++   VK_FROM_HANDLE(panvk_buffer, buffer, _buffer);
++   for (uint32_t i = 0; i < drawCount; i++) {
++      uint64_t cmd_addr = panvk_buffer_gpu_ptr(buffer, offset + (uint64_t)i * stride);
++      panvk_v9_cmd_draw_common(cmdbuf, 1, 1, 0, 0, 0, true, cmd_addr);
++   }
++}
++
++#endif /* PAN_ARCH < 9 */
++
+ VKAPI_ATTR void VKAPI_CALL
+ panvk_per_arch(CmdBeginRendering)(VkCommandBuffer commandBuffer,
+                                   const VkRenderingInfo *pRenderingInfo)
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_precomp.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_precomp.c
+index db44a82..64ddb81 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_precomp.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_precomp.c
+@@ -55,6 +55,28 @@ panvk_per_arch(dispatch_precomp)(struct panvk_precomp_ctx *ctx,
+    struct pan_ptr job = panvk_cmd_alloc_desc(cmdbuf, COMPUTE_JOB);
+    assert(job.gpu);
+ 
++   struct pan_compute_dim dim = {.x = grid.count[0],
++                                 .y = grid.count[1],
++                                 .z = grid.count[2]};
++   uint64_t tld =
++      panvk_per_arch(cmd_dispatch_prepare_tls)(cmdbuf, shader, &dim, false);
++   assert(tld);
++
++#if PAN_ARCH >= 9
++   pan_section_pack(job.cpu, COMPUTE_JOB, PAYLOAD, cfg) {
++      cfg.workgroup_size_x = shader->cs.local_size.x;
++      cfg.workgroup_size_y = shader->cs.local_size.y;
++      cfg.workgroup_size_z = shader->cs.local_size.z;
++      cfg.workgroup_count_x = grid.count[0];
++      cfg.workgroup_count_y = grid.count[1];
++      cfg.workgroup_count_z = grid.count[2];
++      cfg.compute.shader = panvk_priv_mem_dev_addr(shader->spd);
++      cfg.compute.thread_storage = tld;
++      cfg.compute.fau = push_uniforms.gpu;
++      cfg.compute.fau_count =
++         DIV_ROUND_UP(BIFROST_PRECOMPILED_KERNEL_SYSVALS_SIZE + data_size, 8);
++   }
++#else
+    pan_pack_work_groups_compute(
+       pan_section_ptr(job.cpu, COMPUTE_JOB, INVOCATION), grid.count[0],
+       grid.count[1], grid.count[2], shader->cs.local_size.x,
+@@ -66,18 +88,12 @@ panvk_per_arch(dispatch_precomp)(struct panvk_precomp_ctx *ctx,
+                            util_logbase2_ceil(shader->cs.local_size.z + 1);
+    }
+ 
+-   struct pan_compute_dim dim = {.x = grid.count[0],
+-                                 .y = grid.count[1],
+-                                 .z = grid.count[2]};
+-   uint64_t tld =
+-      panvk_per_arch(cmd_dispatch_prepare_tls)(cmdbuf, shader, &dim, false);
+-   assert(tld);
+-
+    pan_section_pack(job.cpu, COMPUTE_JOB, DRAW, cfg) {
+       cfg.state = panvk_priv_mem_dev_addr(shader->rsd),
+       cfg.push_uniforms = push_uniforms.gpu;
+       cfg.thread_storage = tld;
+    }
++#endif
+ 
+    util_dynarray_append(&batch->jobs, job.cpu);
+ 
+diff --git a/src/panfrost/vulkan/meson.build b/src/panfrost/vulkan/meson.build
+index 568b7b5..539d8f2 100644
+--- a/src/panfrost/vulkan/meson.build
++++ b/src/panfrost/vulkan/meson.build
+@@ -86,7 +86,7 @@ fifthgen_archs = [12, 13, 14]
+ fifthgen_inc_dir = ['fifthgen']
+ fifthgen_files = []
+ 
+-jm_archs = [6, 7]
++jm_archs = [6, 7, 9]
+ jm_inc_dir = ['jm']
+ jm_files = [
+   'jm/panvk_vX_cmd_buffer.c',
+@@ -143,7 +143,7 @@ common_per_arch_files = [
+   sha1_h,
+ ]
+ 
+-foreach arch : [6, 7, 10, 11, 12, 13, 14]
++foreach arch : [6, 7, 9]
+   per_arch_files = common_per_arch_files
+   inc_panvk_per_arch = []
+ 
+diff --git a/src/panfrost/vulkan/panvk_android.c b/src/panfrost/vulkan/panvk_android.c
+index 362c6f2..de35f06 100644
+--- a/src/panfrost/vulkan/panvk_android.c
++++ b/src/panfrost/vulkan/panvk_android.c
+@@ -233,21 +233,50 @@ panvk_android_ahb_image_init(struct AHardwareBuffer *ahb,
+       vk_android_get_ahb_layout(ahb, &mod_info, layouts, PANVK_MAX_PLANES);
+    if (result != VK_SUCCESS)
+       return result;
+-   __vk_append_struct(img->vk.android_deferred_create_info, &mod_info);
++   if (mod_info.drmFormatModifier == DRM_FORMAT_MOD_INVALID)
++      mod_info.drmFormatModifier = DRM_FORMAT_MOD_LINEAR;
+ 
++   VkImageCreateInfo local_create = *img->vk.android_deferred_create_info;
++   local_create.tiling = img->vk.tiling =
++      VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
++   mod_info.pNext = local_create.pNext;
+    VkExternalMemoryImageCreateInfo external_info = {
+       .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
++      .pNext = &mod_info,
+       .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+    };
+-   __vk_append_struct(img->vk.android_deferred_create_info, &external_info);
++   local_create.pNext = &external_info;
+ 
+-   result = panvk_image_init(img, img->vk.android_deferred_create_info);
++   result = panvk_image_init(img, &local_create);
+    if (result != VK_SUCCESS)
+       return result;
+ 
+    return VK_SUCCESS;
+ }
+ 
++static int
++panvk_pick_dmabuf_fd(const native_handle_t *handle)
++{
++   for (int i = 0; i < handle->numFds; i++) {
++      int fd = handle->data[i];
++      if (fd < 0)
++         continue;
++      char lp[64], target[64];
++      snprintf(lp, sizeof(lp), "/proc/self/fd/%d", fd);
++      ssize_t n = readlink(lp, target, sizeof(target) - 1);
++      if (n > 0) {
++         target[n] = '\0';
++         if (strstr(target, "dmabuf") != NULL)
++            return fd;
++      }
++   }
++   for (int i = 0; i < handle->numFds; i++) {
++      if (handle->data[i] >= 0 && lseek(handle->data[i], 0, SEEK_END) > 0)
++         return handle->data[i];
++   }
++   return handle->data[0];
++}
++
+ static VkResult
+ panvk_android_import_ahb_memory(VkDevice device,
+                                 const VkMemoryAllocateInfo *pAllocateInfo,
+@@ -258,7 +287,7 @@ panvk_android_import_ahb_memory(VkDevice device,
+    VK_FROM_HANDLE(vk_device, dev, device);
+    const native_handle_t *handle = AHardwareBuffer_getNativeHandle(ahb);
+    assert(handle && handle->numFds > 0);
+-   int dma_buf_fd = handle->data[0];
++   int dma_buf_fd = panvk_pick_dmabuf_fd(handle);
+    VkResult result;
+ 
+    VkImage img_handle = VK_NULL_HANDLE;
+diff --git a/src/panfrost/vulkan/panvk_cmd_draw.h b/src/panfrost/vulkan/panvk_cmd_draw.h
+index 5e85038..d785b2f 100644
+--- a/src/panfrost/vulkan/panvk_cmd_draw.h
++++ b/src/panfrost/vulkan/panvk_cmd_draw.h
+@@ -95,7 +95,7 @@ struct panvk_rendering_state {
+       /* nr_samples to be used before framebuffer / tiler descriptor are emitted */
+       uint32_t nr_samples;
+ 
+-#if PAN_ARCH < 9
++#if PAN_ARCH < 10
+       uint32_t bo_count;
+       struct pan_kmod_bo *bos[(MAX_RTS * PANVK_MAX_PLANES) + 2];
+       bool needs_load;
+diff --git a/src/panfrost/vulkan/panvk_device_memory.c b/src/panfrost/vulkan/panvk_device_memory.c
+index baf3db2..1c43e49 100644
+--- a/src/panfrost/vulkan/panvk_device_memory.c
++++ b/src/panfrost/vulkan/panvk_device_memory.c
+@@ -283,11 +283,11 @@ panvk_FreeMemory(VkDevice _device, VkDeviceMemory _mem,
+       pandecode_inject_free(device->debug.decode_ctx, mem->addr.dev,
+                             pan_kmod_bo_size(mem->bo));
+ 
+-      if (mem->debug.host_mapping)
++      if (mem->debug.host_mapping && !pan_kmod_is_kbase_fd(device->kmod.dev->fd))
+          os_munmap(mem->debug.host_mapping, pan_kmod_bo_size(mem->bo));
+    }
+ 
+-   if (mem->addr.host) {
++   if (mem->addr.host && !pan_kmod_is_kbase_fd(device->kmod.dev->fd)) {
+       ASSERTED int ret = os_munmap(mem->addr.host, pan_kmod_bo_size(mem->bo));
+       assert(!ret);
+    }
+@@ -397,7 +397,7 @@ panvk_UnmapMemory2KHR(VkDevice _device,
+       if (reserved == MAP_FAILED)
+          return panvk_errorf(device, VK_ERROR_MEMORY_MAP_FAILED,
+                              "Failed to reserve VA on unmap.");
+-   } else {
++   } else if (!pan_kmod_is_kbase_fd(device->kmod.dev->fd)) {
+       ASSERTED int ret = os_munmap(mem->addr.host, pan_kmod_bo_size(mem->bo));
+       assert(!ret);
+    }
+diff --git a/src/panfrost/vulkan/panvk_image.c b/src/panfrost/vulkan/panvk_image.c
+index e1ae24c..ae15181 100644
+--- a/src/panfrost/vulkan/panvk_image.c
++++ b/src/panfrost/vulkan/panvk_image.c
+@@ -178,8 +178,9 @@ panvk_image_can_use_mod(struct panvk_image *image,
+           image->vk.tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT);
+ 
+    if (drm_is_afbc(mod)) {
+-      /* AFBC explicitly disabled. */
+-      if (PANVK_DEBUG(NO_AFBC))
++      /* AFBC explicitly disabled via PANVK_DEBUG=noafbc or PANVK_NOAFBC=1. */
++      const char *noafbc_env = getenv("PANVK_NOAFBC");
++      if (PANVK_DEBUG(NO_AFBC) || (noafbc_env && noafbc_env[0] == '1'))
+          return false;
+ 
+       /* The application asked for an uncompressed image. */
+diff --git a/src/panfrost/vulkan/panvk_instance.c b/src/panfrost/vulkan/panvk_instance.c
+index b519885..a51016f 100644
+--- a/src/panfrost/vulkan/panvk_instance.c
++++ b/src/panfrost/vulkan/panvk_instance.c
+@@ -156,6 +156,45 @@ panvk_physical_device_try_create(struct vk_instance *vk_instance,
+    return VK_SUCCESS;
+ }
+ 
++static VkResult
++panvk_enumerate_physical_devices(struct vk_instance *vk_instance)
++{
++   struct panvk_instance *instance =
++      container_of(vk_instance, struct panvk_instance, vk);
++   bool force_kbase = getenv("PANVK_USE_KBASE") && atoi(getenv("PANVK_USE_KBASE")) != 0;
++
++   if (!force_kbase) {
++      drmDevicePtr drm_devs[8];
++      int count = drmGetDevices2(0, drm_devs, ARRAY_SIZE(drm_devs));
++      for (int i = 0; i < count; i++) {
++         struct vk_physical_device *pdev = NULL;
++         VkResult res = panvk_physical_device_try_create(vk_instance, drm_devs[i], &pdev);
++         if (res == VK_SUCCESS && pdev) {
++            list_addtail(&pdev->link, &vk_instance->physical_devices.list);
++         } else if (res != VK_ERROR_INCOMPATIBLE_DRIVER) {
++            drmFreeDevices(drm_devs, count);
++            return res;
++         }
++      }
++      if (count > 0)
++         drmFreeDevices(drm_devs, count);
++   }
++
++   if (list_is_empty(&vk_instance->physical_devices.list) &&
++       access("/dev/mali0", R_OK | W_OK) == 0) {
++      struct vk_physical_device *pdev = NULL;
++      VkResult res = panvk_physical_device_try_create(vk_instance, NULL, &pdev);
++      if (res == VK_SUCCESS && pdev) {
++         list_addtail(&pdev->link, &vk_instance->physical_devices.list);
++      } else if (res != VK_ERROR_INCOMPATIBLE_DRIVER) {
++         return res;
++      }
++   }
++
++   (void)instance;
++   return VK_SUCCESS;
++}
++
+ static void
+ panvk_destroy_physical_device(struct vk_physical_device *device)
+ {
+@@ -255,6 +294,8 @@ panvk_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
+       .priv = &instance->vk.alloc,
+    };
+ 
++   instance->vk.physical_devices.enumerate =
++      panvk_enumerate_physical_devices;
+    instance->vk.physical_devices.try_create_for_drm =
+       panvk_physical_device_try_create;
+    instance->vk.physical_devices.destroy = panvk_destroy_physical_device;
+diff --git a/src/panfrost/vulkan/panvk_macros.h b/src/panfrost/vulkan/panvk_macros.h
+index 3052c0c..cbd5f68 100644
+--- a/src/panfrost/vulkan/panvk_macros.h
++++ b/src/panfrost/vulkan/panvk_macros.h
+@@ -52,20 +52,8 @@ panvk_catch_indirect_alloc_failure(VkResult error)
+       case 7:                                                                  \
+          panvk_arch_name(name, v7)(__VA_ARGS__);                               \
+          break;                                                                \
+-      case 10:                                                                 \
+-         panvk_arch_name(name, v10)(__VA_ARGS__);                              \
+-         break;                                                                \
+-      case 11:                                                                 \
+-         panvk_arch_name(name, v11)(__VA_ARGS__);                              \
+-         break;                                                                \
+-      case 12:                                                                 \
+-         panvk_arch_name(name, v12)(__VA_ARGS__);                              \
+-         break;                                                                \
+-      case 13:                                                                 \
+-         panvk_arch_name(name, v13)(__VA_ARGS__);                              \
+-         break;                                                                \
+-      case 14:                                                                 \
+-         panvk_arch_name(name, v14)(__VA_ARGS__);                              \
++      case 9:                                                                  \
++         panvk_arch_name(name, v9)(__VA_ARGS__);                               \
+          break;                                                                \
+       default:                                                                 \
+          UNREACHABLE("Unsupported architecture");                              \
+@@ -81,20 +69,8 @@ panvk_catch_indirect_alloc_failure(VkResult error)
+       case 7:                                                                  \
+          ret = panvk_arch_name(name, v7)(__VA_ARGS__);                         \
+          break;                                                                \
+-      case 10:                                                                 \
+-         ret = panvk_arch_name(name, v10)(__VA_ARGS__);                        \
+-         break;                                                                \
+-      case 11:                                                                 \
+-         ret = panvk_arch_name(name, v11)(__VA_ARGS__);                        \
+-         break;                                                                \
+-      case 12:                                                                 \
+-         ret = panvk_arch_name(name, v12)(__VA_ARGS__);                        \
+-         break;                                                                \
+-      case 13:                                                                 \
+-         ret = panvk_arch_name(name, v13)(__VA_ARGS__);                        \
+-         break;                                                                \
+-      case 14:                                                                 \
+-         ret = panvk_arch_name(name, v14)(__VA_ARGS__);                        \
++      case 9:                                                                  \
++         ret = panvk_arch_name(name, v9)(__VA_ARGS__);                         \
+          break;                                                                \
+       default:                                                                 \
+          UNREACHABLE("Unsupported architecture");                              \
+diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
+index 9c14f7f..23edcb7 100644
+--- a/src/panfrost/vulkan/panvk_physical_device.c
++++ b/src/panfrost/vulkan/panvk_physical_device.c
+@@ -66,22 +66,21 @@
+ 
+ PER_ARCH_FUNCS(6);
+ PER_ARCH_FUNCS(7);
+-PER_ARCH_FUNCS(10);
+-PER_ARCH_FUNCS(11);
+-PER_ARCH_FUNCS(12);
+-PER_ARCH_FUNCS(13);
+-PER_ARCH_FUNCS(14);
++PER_ARCH_FUNCS(9);
+ 
+ static VkResult
+ create_kmod_dev(struct panvk_physical_device *device,
+                 const struct panvk_instance *instance, drmDevicePtr drm_device)
+ {
+-   if (!(drm_device->available_nodes & (1 << DRM_NODE_RENDER))) {
+-      mesa_logd("DRM device does not have required render node.");
+-      return VK_ERROR_INCOMPATIBLE_DRIVER;
++   const char *path = "/dev/mali0";
++   if (drm_device) {
++      if (!(drm_device->available_nodes & (1 << DRM_NODE_RENDER))) {
++         mesa_logd("DRM device does not have required render node.");
++         return VK_ERROR_INCOMPATIBLE_DRIVER;
++      }
++      path = drm_device->nodes[DRM_NODE_RENDER];
+    }
+ 
+-   const char *path = drm_device->nodes[DRM_NODE_RENDER];
+    int fd = open(path, O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+       return panvk_errorf(instance, VK_ERROR_INCOMPATIBLE_DRIVER,
+@@ -116,15 +115,16 @@ get_drm_device_ids(struct panvk_physical_device *device,
+                    drmDevicePtr drm_device)
+ {
+    struct stat st;
++   const char *render_path = drm_device ? drm_device->nodes[DRM_NODE_RENDER] : "/dev/mali0";
+ 
+-   if (stat(drm_device->nodes[DRM_NODE_RENDER], &st)) {
++   if (stat(render_path, &st)) {
+       return vk_errorf(instance, VK_ERROR_INITIALIZATION_FAILED,
+                        "failed to query render node stat");
+    }
+ 
+    device->drm.render_rdev = st.st_rdev;
+ 
+-   if (drm_device->available_nodes & (1 << DRM_NODE_PRIMARY)) {
++   if (drm_device && (drm_device->available_nodes & (1 << DRM_NODE_PRIMARY))) {
+       if (stat(drm_device->nodes[DRM_NODE_PRIMARY], &st)) {
+          return vk_errorf(instance, VK_ERROR_INITIALIZATION_FAILED,
+                           "failed to query primary node stat");
+@@ -403,8 +403,6 @@ panvk_physical_device_init(struct panvk_physical_device *device,
+    }
+ 
+    switch (arch) {
+-   case 6:
+-   case 7:
+    case 11:
+    case 14:
+       if (!os_get_option("PAN_I_WANT_A_BROKEN_VULKAN_DRIVER")) {
+@@ -416,6 +414,9 @@ panvk_physical_device_init(struct panvk_physical_device *device,
+       }
+       break;
+ 
++   case 6:
++   case 7:
++   case 9:
+    case 10:
+    case 12:
+    case 13:
+diff --git a/src/panfrost/vulkan/panvk_vX_cmd_frame_shaders.c b/src/panfrost/vulkan/panvk_vX_cmd_frame_shaders.c
+index 137c8dd..651583e 100644
+--- a/src/panfrost/vulkan/panvk_vX_cmd_frame_shaders.c
++++ b/src/panfrost/vulkan/panvk_vX_cmd_frame_shaders.c
+@@ -762,12 +762,18 @@ cmd_emit_dcd(struct panvk_cmd_buffer *cmdbuf,
+       cfg.maximum_z = 1.0;
+       cfg.shader.resources = res_table.gpu | res_table_size;
+       cfg.shader.shader = panvk_priv_mem_dev_addr(shader->spd);
++#if PAN_ARCH >= 10
+       cfg.shader.thread_storage = cmdbuf->state.gfx.tsd;
++#else
++      cfg.shader.thread_storage = cmdbuf->cur_batch->tls.gpu;
++#endif
+       cfg.shader.fau_count = sizeof(struct panvk_fb_sysvals) / FAU_WORD_SIZE;
+       cfg.shader.fau = faus.gpu;
+ #endif
++#if PAN_ARCH >= 10
+       cfg.flags_2.write_mask = rt_written;
+       cfg.flags_2.read_mask = rt_read;
++#endif
+ #if PAN_ARCH >= 11
+       cfg.flags_2.no_shader_depth_read =
+          !(locations_read & BITFIELD_BIT(FRAG_RESULT_DEPTH));
+diff --git a/src/panfrost/vulkan/panvk_vX_device.c b/src/panfrost/vulkan/panvk_vX_device.c
+index b428348..b5aa934 100644
+--- a/src/panfrost/vulkan/panvk_vX_device.c
++++ b/src/panfrost/vulkan/panvk_vX_device.c
+@@ -513,9 +513,17 @@ panvk_per_arch(create_device)(struct panvk_physical_device *physical_device,
+       .free = panvk_kmod_free,
+       .priv = &device->vk.alloc,
+    };
++   int dev_fd = os_dupfd_cloexec(physical_device->kmod.dev->fd);
+    device->kmod.dev = pan_kmod_dev_create(
+-      os_dupfd_cloexec(physical_device->kmod.dev->fd),
+-      physical_device->kmod.dev->flags, &device->kmod.allocator);
++      dev_fd, physical_device->kmod.dev->flags, &device->kmod.allocator);
++   if (!device->kmod.dev && access("/dev/mali0", R_OK | W_OK) == 0) {
++      close(dev_fd);
++      dev_fd = open("/dev/mali0", O_RDWR | O_CLOEXEC);
++      if (dev_fd >= 0) {
++         device->kmod.dev = pan_kmod_dev_create(
++            dev_fd, physical_device->kmod.dev->flags, &device->kmod.allocator);
++      }
++   }
+ 
+    if (!device->kmod.dev) {
+       result = panvk_errorf(instance, VK_ERROR_OUT_OF_HOST_MEMORY,
+diff --git a/src/panfrost/vulkan/panvk_vX_physical_device.c b/src/panfrost/vulkan/panvk_vX_physical_device.c
+index c342e59..34923dc 100644
+--- a/src/panfrost/vulkan/panvk_vX_physical_device.c
++++ b/src/panfrost/vulkan/panvk_vX_physical_device.c
+@@ -319,7 +319,7 @@ panvk_per_arch(get_physical_device_features)(
+       .sampleRateShading = true,
+       .dualSrcBlend = true,
+       .logicOp = true,
+-      .multiDrawIndirect = PAN_ARCH >= 10,
++      .multiDrawIndirect = PAN_ARCH >= 9,
+       .drawIndirectFirstInstance = true,
+       .depthClamp = true,
+       .depthBiasClamp = true,
+diff --git a/src/util/u_gralloc/u_gralloc_fallback.c b/src/util/u_gralloc/u_gralloc_fallback.c
+index 44fb32d..a726cd2 100644
+--- a/src/util/u_gralloc/u_gralloc_fallback.c
++++ b/src/util/u_gralloc/u_gralloc_fallback.c
+@@ -142,9 +142,24 @@ fallback_gralloc_get_buffer_info(struct u_gralloc *gralloc,
+    }
+ 
+    out->drm_fourcc = drm_fourcc;
+-   out->modifier = DRM_FORMAT_MOD_INVALID;
++   out->modifier = DRM_FORMAT_MOD_LINEAR;
+    out->num_planes = num_planes;
+    out->fds[0] = hnd->handle->data[0];
++   for (int i = 0; i < hnd->handle->numFds; i++) {
++      int fd = hnd->handle->data[i];
++      if (fd < 0)
++         continue;
++      char lp[64], target[64];
++      snprintf(lp, sizeof(lp), "/proc/self/fd/%d", fd);
++      ssize_t n = readlink(lp, target, sizeof(target) - 1);
++      if (n > 0) {
++         target[n] = '\0';
++         if (strstr(target, "dmabuf") != NULL) {
++            out->fds[0] = fd;
++            break;
++         }
++      }
++   }
+    out->strides[0] = stride;
+ 
+ #ifdef HAS_FREEDRENO
+diff --git a/src/vulkan/runtime/vk_android.c b/src/vulkan/runtime/vk_android.c
+index 11b8564..2fa6774 100644
+--- a/src/vulkan/runtime/vk_android.c
++++ b/src/vulkan/runtime/vk_android.c
+@@ -133,6 +133,10 @@ vk_android_hal_open(const struct hw_module_t *mod, const char *id,
+             NULL, "vkGetInstanceProcAddr"),
+    };
+ 
++   extern void panvk_bcn_wrap_hal_device(hwvulkan_device_t *hal_dev) __attribute__((weak));
++   if (panvk_bcn_wrap_hal_device)
++      panvk_bcn_wrap_hal_device(hal_dev);
++
+    *dev = &hal_dev->common;
+    return 0;
+ }
+@@ -208,6 +212,29 @@ vk_gralloc_to_drm_explicit_layout(
+    return VK_SUCCESS;
+ }
+ 
++static int
++vk_android_pick_dmabuf_fd(const native_handle_t *handle)
++{
++   for (int i = 0; i < handle->numFds; i++) {
++      int fd = handle->data[i];
++      if (fd < 0)
++         continue;
++      char lp[64], target[64];
++      snprintf(lp, sizeof(lp), "/proc/self/fd/%d", fd);
++      ssize_t n = readlink(lp, target, sizeof(target) - 1);
++      if (n > 0) {
++         target[n] = '\0';
++         if (strstr(target, "dmabuf") != NULL)
++            return fd;
++      }
++   }
++   for (int i = 0; i < handle->numFds; i++) {
++      if (handle->data[i] >= 0 && lseek(handle->data[i], 0, SEEK_END) > 0)
++         return handle->data[i];
++   }
++   return handle->data[0];
++}
++
+ VkResult
+ vk_android_import_anb_memory(struct vk_device *device,
+                              struct vk_image *image,
+@@ -216,7 +243,7 @@ vk_android_import_anb_memory(struct vk_device *device,
+ {
+    assert(anb && anb->handle && anb->handle->numFds > 0);
+ 
+-   int dma_buf_fd = anb->handle->data[0];
++   int dma_buf_fd = vk_android_pick_dmabuf_fd(anb->handle);
+ 
+    /* Query image memory requirements for size and supported memory types */
+    VkMemoryRequirements mem_reqs;
+@@ -1258,13 +1285,14 @@ vk_common_GetAndroidHardwareBufferPropertiesANDROID(
+ 
+    const native_handle_t *handle = AHardwareBuffer_getNativeHandle(buffer);
+    assert(handle && handle->numFds > 0);
+-   pProperties->allocationSize = lseek(handle->data[0], 0, SEEK_END);
++   int dma_buf_fd = vk_android_pick_dmabuf_fd(handle);
++   pProperties->allocationSize = lseek(dma_buf_fd, 0, SEEK_END);
+ 
+    VkMemoryFdPropertiesKHR fd_props = {
+       .sType = VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR,
+    };
+    result = device->dispatch_table.GetMemoryFdPropertiesKHR(
+-      device_h, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, handle->data[0],
++      device_h, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, dma_buf_fd,
+       &fd_props);
+    if (result != VK_SUCCESS)
+       return result;
+diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
+new file mode 100644
+index 0000000..7b2be7e
+--- /dev/null
++++ b/src/panfrost/lib/kmod/kbase_kmod.c
+@@ -0,0 +1,1010 @@
++/*
++ * Mali kbase (v11.0 JM /dev/mali0) backend for Mesa pan_kmod.
++ * SPDX-License-Identifier: MIT
++ */
++
++#include <errno.h>
++#include <fcntl.h>
++#include <poll.h>
++#include <pthread.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/eventfd.h>
++#include <sys/ioctl.h>
++#include <sys/mman.h>
++#include <time.h>
++#include <unistd.h>
++
++#include "drm-uapi/drm.h"
++#include "drm-uapi/panfrost_drm.h"
++#include "util/os_time.h"
++#include "util/u_atomic.h"
++#include "util/u_math.h"
++#include "util/u_sync_provider.h"
++
++#include "pan_kmod.h"
++#include "pan_kmod_backend.h"
++
++/* Arm mali_kbase v11.0 JM IOCTLs */
++#define KBASE_IOCTL_VERSION_CHECK 0xc0048000U
++#define KBASE_IOCTL_SET_FLAGS     0x40048001U
++#define KBASE_IOCTL_JOB_SUBMIT    0x40108002U
++#define KBASE_IOCTL_GET_GPUPROPS  0x40108003U
++#define KBASE_IOCTL_MEM_ALLOC     0xc0208005U
++#define KBASE_IOCTL_MEM_FREE      0x40088007U
++#define KBASE_IOCTL_MEM_IMPORT    0xc0188016U
++#define KBASE_IOCTL_MEM_EXEC_INIT 0x40088026U
++
++#define KBASE_MEM_FLAGS_SAME_VA   0x0000280fULL
++#define KBASE_MEM_FLAGS_IMPORT    0x0000280fULL
++#define KBASE_MEM_NEED_MMAP       (1ULL << 14)
++#define KBASE_MEM_IMPORT_TYPE_UMM 2U
++#define KBASE_MEM_FLAGS_EXEC      0x00000017ULL
++#define KBASE_TRACKING_OFFSET     (3ULL << 12)
++
++#define MAX_KBASE_DEVS 16
++#define MAX_SYNCOBJS   1024
++
++struct kbase_ioctl_version_check { uint16_t major; uint16_t minor; };
++struct kbase_ioctl_set_flags     { uint32_t create_flags; };
++struct kbase_ioctl_get_gpuprops  { uint64_t buffer; uint32_t size; uint32_t flags; };
++struct kbase_ioctl_mem_exec_init { uint64_t va_pages; };
++struct kbase_ioctl_mem_free      { uint64_t gpu_addr; };
++struct kbase_ioctl_job_submit    { uint64_t addr; uint32_t nr_atoms; uint32_t stride; };
++
++union kbase_ioctl_mem_alloc {
++   struct { uint64_t va_pages, commit_pages, extent, flags; } in;
++   struct { uint64_t flags, gpu_va; } out;
++};
++
++union kbase_ioctl_mem_import {
++   struct { uint64_t flags, phandle; uint32_t type, padding; } in;
++   struct { uint64_t flags, gpu_va, va_pages; } out;
++};
++
++struct kbase_syncobj {
++   bool in_use;
++   bool signaled;
++};
++
++struct kbase_kmod_dev {
++   struct pan_kmod_dev base;
++   void *tracking_map;
++   uint32_t next_bo_handle;
++   uint8_t next_atom_num;
++   pthread_mutex_t submit_lock;
++};
++
++struct kbase_kmod_bo {
++   struct pan_kmod_bo base;
++   uint64_t gpu_va;
++   uint64_t cookie;
++   void *cpu_ptr;
++   bool is_same_va;
++};
++
++struct kbase_kmod_vm {
++   struct pan_kmod_vm base;
++};
++
++struct kbase_sync_provider {
++   struct util_sync_provider base;
++   struct kbase_kmod_dev *kdev;
++};
++
++static pthread_mutex_t g_kbase_devs_lock = PTHREAD_MUTEX_INITIALIZER;
++static struct kbase_kmod_dev *g_kbase_devs[MAX_KBASE_DEVS];
++
++static void
++kbase_register_dev(struct kbase_kmod_dev *kdev)
++{
++   pthread_mutex_lock(&g_kbase_devs_lock);
++   for (int i = 0; i < MAX_KBASE_DEVS; ++i) {
++      if (!g_kbase_devs[i]) {
++         g_kbase_devs[i] = kdev;
++         break;
++      }
++   }
++   pthread_mutex_unlock(&g_kbase_devs_lock);
++}
++
++static void
++kbase_unregister_dev(struct kbase_kmod_dev *kdev)
++{
++   pthread_mutex_lock(&g_kbase_devs_lock);
++   for (int i = 0; i < MAX_KBASE_DEVS; ++i) {
++      if (g_kbase_devs[i] == kdev) {
++         g_kbase_devs[i] = NULL;
++         break;
++      }
++   }
++   pthread_mutex_unlock(&g_kbase_devs_lock);
++}
++
++static struct kbase_kmod_dev *
++kbase_find_dev_by_fd(int fd)
++{
++   struct kbase_kmod_dev *found = NULL;
++   pthread_mutex_lock(&g_kbase_devs_lock);
++   for (int i = 0; i < MAX_KBASE_DEVS; ++i) {
++      if (g_kbase_devs[i] && g_kbase_devs[i]->base.fd == fd) {
++         found = g_kbase_devs[i];
++         break;
++      }
++   }
++   pthread_mutex_unlock(&g_kbase_devs_lock);
++   return found;
++}
++
++/* ==================== Userspace Syncobj Implementation ==================== */
++/* Process-global syncobj table so phys_dev->kmod.dev->sync_ops (VkFence /
++ * VkSemaphore) and dev->drm_fd (panvk_queue_transfer_sync / JOB_SUBMIT)
++ * share the exact same syncobj handle namespace. */
++static pthread_mutex_t g_sync_lock = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t g_sync_cond;
++static pthread_once_t g_sync_once = PTHREAD_ONCE_INIT;
++static struct kbase_syncobj g_syncobjs[MAX_SYNCOBJS];
++
++static void
++kbase_sync_init_once(void)
++{
++   pthread_condattr_t attr;
++   pthread_condattr_init(&attr);
++   pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
++   pthread_cond_init(&g_sync_cond, &attr);
++   pthread_condattr_destroy(&attr);
++}
++
++static int
++kbase_sync_create(struct kbase_kmod_dev *kdev, uint32_t flags, uint32_t *handle)
++{
++   (void)kdev;
++   pthread_once(&g_sync_once, kbase_sync_init_once);
++   pthread_mutex_lock(&g_sync_lock);
++   for (uint32_t i = 1; i < MAX_SYNCOBJS; ++i) {
++      if (!g_syncobjs[i].in_use) {
++         g_syncobjs[i].in_use = true;
++         g_syncobjs[i].signaled = (flags & DRM_SYNCOBJ_CREATE_SIGNALED) != 0;
++         *handle = i;
++         pthread_mutex_unlock(&g_sync_lock);
++         return 0;
++      }
++   }
++   pthread_mutex_unlock(&g_sync_lock);
++   errno = ENOMEM;
++   return -1;
++}
++
++static int
++kbase_sync_destroy(struct kbase_kmod_dev *kdev, uint32_t handle)
++{
++   (void)kdev;
++   if (handle == 0 || handle >= MAX_SYNCOBJS) {
++      errno = EINVAL;
++      return -1;
++   }
++   pthread_mutex_lock(&g_sync_lock);
++   g_syncobjs[handle].in_use = false;
++   g_syncobjs[handle].signaled = false;
++   pthread_mutex_unlock(&g_sync_lock);
++   return 0;
++}
++
++static int
++kbase_sync_signal(struct kbase_kmod_dev *kdev, const uint32_t *handles, uint32_t count)
++{
++   (void)kdev;
++   pthread_once(&g_sync_once, kbase_sync_init_once);
++   pthread_mutex_lock(&g_sync_lock);
++   for (uint32_t i = 0; i < count; ++i) {
++      uint32_t h = handles[i];
++      if (h > 0 && h < MAX_SYNCOBJS && g_syncobjs[h].in_use)
++         g_syncobjs[h].signaled = true;
++   }
++   pthread_cond_broadcast(&g_sync_cond);
++   pthread_mutex_unlock(&g_sync_lock);
++   return 0;
++}
++
++static int
++kbase_sync_reset(struct kbase_kmod_dev *kdev, const uint32_t *handles, uint32_t count)
++{
++   (void)kdev;
++   pthread_mutex_lock(&g_sync_lock);
++   for (uint32_t i = 0; i < count; ++i) {
++      uint32_t h = handles[i];
++      if (h > 0 && h < MAX_SYNCOBJS && g_syncobjs[h].in_use)
++         g_syncobjs[h].signaled = false;
++   }
++   pthread_mutex_unlock(&g_sync_lock);
++   return 0;
++}
++
++static int
++kbase_sync_transfer(uint32_t dst_handle, uint32_t src_handle)
++{
++   pthread_once(&g_sync_once, kbase_sync_init_once);
++   pthread_mutex_lock(&g_sync_lock);
++   bool sig = (src_handle > 0 && src_handle < MAX_SYNCOBJS &&
++               g_syncobjs[src_handle].in_use && g_syncobjs[src_handle].signaled);
++   if (dst_handle > 0 && dst_handle < MAX_SYNCOBJS && g_syncobjs[dst_handle].in_use)
++      g_syncobjs[dst_handle].signaled = sig;
++   pthread_cond_broadcast(&g_sync_cond);
++   pthread_mutex_unlock(&g_sync_lock);
++   return 0;
++}
++
++static int
++kbase_sync_wait(struct kbase_kmod_dev *kdev, const uint32_t *handles,
++                uint32_t count, int64_t timeout_nsec, uint32_t flags,
++                uint32_t *first_signaled)
++{
++   (void)kdev;
++   pthread_once(&g_sync_once, kbase_sync_init_once);
++   if (count == 0) {
++      if (first_signaled) *first_signaled = 0;
++      return 0;
++   }
++
++   bool wait_all = (flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL) != 0;
++   struct timespec ts;
++   bool has_timeout = (timeout_nsec >= 0 && timeout_nsec != INT64_MAX);
++   if (has_timeout) {
++      ts.tv_sec = timeout_nsec / 1000000000LL;
++      ts.tv_nsec = timeout_nsec % 1000000000LL;
++   }
++
++   pthread_mutex_lock(&g_sync_lock);
++   for (;;) {
++      uint32_t signaled_count = 0;
++      uint32_t first = 0;
++      bool found_first = false;
++
++      for (uint32_t i = 0; i < count; ++i) {
++         uint32_t h = handles[i];
++         if (h > 0 && h < MAX_SYNCOBJS && g_syncobjs[h].in_use &&
++             g_syncobjs[h].signaled) {
++            signaled_count++;
++            if (!found_first) {
++               first = i;
++               found_first = true;
++            }
++         }
++      }
++
++      if ((wait_all && signaled_count == count) || (!wait_all && found_first)) {
++         if (first_signaled) *first_signaled = first;
++         pthread_mutex_unlock(&g_sync_lock);
++         return 0;
++      }
++
++      if (timeout_nsec == 0) {
++         pthread_mutex_unlock(&g_sync_lock);
++         errno = ETIME;
++         return -1;
++      }
++
++      int rc;
++      if (has_timeout)
++         rc = pthread_cond_timedwait(&g_sync_cond, &g_sync_lock, &ts);
++      else
++         rc = pthread_cond_wait(&g_sync_cond, &g_sync_lock);
++
++      if (rc == ETIMEDOUT) {
++         pthread_mutex_unlock(&g_sync_lock);
++         errno = ETIME;
++         return -1;
++      }
++   }
++}
++
++static int
++kbase_sync_export_fd(struct kbase_kmod_dev *kdev, uint32_t handle, int *out_fd)
++{
++   (void)kdev;
++   bool sig = false;
++   if (handle > 0 && handle < MAX_SYNCOBJS) {
++      pthread_mutex_lock(&g_sync_lock);
++      sig = g_syncobjs[handle].in_use && g_syncobjs[handle].signaled;
++      pthread_mutex_unlock(&g_sync_lock);
++   }
++   int efd = eventfd(sig ? 1 : 0, EFD_CLOEXEC | EFD_NONBLOCK);
++   if (efd < 0)
++      return -1;
++   *out_fd = efd;
++   return 0;
++}
++
++static int
++kbase_sync_import_fd(struct kbase_kmod_dev *kdev, uint32_t handle, int fd)
++{
++   (void)kdev;
++   pthread_once(&g_sync_once, kbase_sync_init_once);
++   uint64_t val = 0;
++   bool sig = true;
++   if (fd >= 0) {
++      struct pollfd pfd = { .fd = fd, .events = POLLIN };
++      sig = (poll(&pfd, 1, 0) > 0);
++      (void)val;
++   }
++   if (handle > 0 && handle < MAX_SYNCOBJS) {
++      pthread_mutex_lock(&g_sync_lock);
++      if (g_syncobjs[handle].in_use)
++         g_syncobjs[handle].signaled = sig;
++      pthread_cond_broadcast(&g_sync_cond);
++      pthread_mutex_unlock(&g_sync_lock);
++   }
++   return 0;
++}
++
++/* util_sync_provider callbacks */
++static int
++sp_create(struct util_sync_provider *p, uint32_t flags, uint32_t *handle)
++{
++   struct kbase_sync_provider *sp = (struct kbase_sync_provider *)p;
++   return kbase_sync_create(sp->kdev, flags, handle);
++}
++
++static int
++sp_destroy(struct util_sync_provider *p, uint32_t handle)
++{
++   struct kbase_sync_provider *sp = (struct kbase_sync_provider *)p;
++   return kbase_sync_destroy(sp->kdev, handle);
++}
++
++static int
++sp_handle_to_fd(struct util_sync_provider *p, uint32_t handle, int *out_fd)
++{
++   struct kbase_sync_provider *sp = (struct kbase_sync_provider *)p;
++   return kbase_sync_export_fd(sp->kdev, handle, out_fd);
++}
++
++static int
++sp_fd_to_handle(struct util_sync_provider *p, int obj_fd, uint32_t *handle)
++{
++   struct kbase_sync_provider *sp = (struct kbase_sync_provider *)p;
++   if (kbase_sync_create(sp->kdev, 0, handle) < 0)
++      return -1;
++   return kbase_sync_import_fd(sp->kdev, *handle, obj_fd);
++}
++
++static int
++sp_import_sync_file(struct util_sync_provider *p, uint32_t handle, int fd)
++{
++   struct kbase_sync_provider *sp = (struct kbase_sync_provider *)p;
++   return kbase_sync_import_fd(sp->kdev, handle, fd);
++}
++
++static int
++sp_export_sync_file(struct util_sync_provider *p, uint32_t handle, int *out_fd)
++{
++   struct kbase_sync_provider *sp = (struct kbase_sync_provider *)p;
++   return kbase_sync_export_fd(sp->kdev, handle, out_fd);
++}
++
++static int
++sp_wait(struct util_sync_provider *p, uint32_t *handles, unsigned num_handles,
++        int64_t timeout_nsec, unsigned flags, uint32_t *first_signaled)
++{
++   struct kbase_sync_provider *sp = (struct kbase_sync_provider *)p;
++   return kbase_sync_wait(sp->kdev, handles, num_handles, timeout_nsec, flags,
++                          first_signaled);
++}
++
++static int
++sp_reset(struct util_sync_provider *p, const uint32_t *handles, uint32_t count)
++{
++   struct kbase_sync_provider *sp = (struct kbase_sync_provider *)p;
++   return kbase_sync_reset(sp->kdev, handles, count);
++}
++
++static int
++sp_signal(struct util_sync_provider *p, const uint32_t *handles, uint32_t count)
++{
++   struct kbase_sync_provider *sp = (struct kbase_sync_provider *)p;
++   return kbase_sync_signal(sp->kdev, handles, count);
++}
++
++static void
++sp_finalize(struct util_sync_provider *p)
++{
++   free(p);
++}
++
++static struct util_sync_provider *
++kbase_sync_provider_create(struct kbase_kmod_dev *kdev);
++
++static struct util_sync_provider *
++sp_clone(struct util_sync_provider *p)
++{
++   struct kbase_sync_provider *sp = (struct kbase_sync_provider *)p;
++   return kbase_sync_provider_create(sp->kdev);
++}
++
++static struct util_sync_provider *
++kbase_sync_provider_create(struct kbase_kmod_dev *kdev)
++{
++   struct kbase_sync_provider *sp = calloc(1, sizeof(*sp));
++   if (!sp)
++      return NULL;
++   sp->kdev = kdev;
++   sp->base.create = sp_create;
++   sp->base.destroy = sp_destroy;
++   sp->base.handle_to_fd = sp_handle_to_fd;
++   sp->base.fd_to_handle = sp_fd_to_handle;
++   sp->base.import_sync_file = sp_import_sync_file;
++   sp->base.export_sync_file = sp_export_sync_file;
++   sp->base.wait = sp_wait;
++   sp->base.reset = sp_reset;
++   sp->base.signal = sp_signal;
++   sp->base.finalize = sp_finalize;
++   sp->base.clone = sp_clone;
++   return &sp->base;
++}
++
++/* ==================== kbase GPU Properties Parsing ==================== */
++
++static int
++kbase_query_gpuprops(struct kbase_kmod_dev *kdev)
++{
++   struct pan_kmod_dev_props *props = &kdev->base.props;
++   memset(props, 0, sizeof(*props));
++
++   struct kbase_ioctl_get_gpuprops gp = { 0 };
++   int sz = ioctl(kdev->base.fd, (int)KBASE_IOCTL_GET_GPUPROPS, &gp);
++   if (sz <= 0)
++      return -1;
++
++   uint8_t *buf = calloc(1, (size_t)sz);
++   if (!buf)
++      return -1;
++
++   gp.buffer = (uint64_t)(uintptr_t)buf;
++   gp.size = (uint32_t)sz;
++   gp.flags = 0;
++   if (ioctl(kdev->base.fd, (int)KBASE_IOCTL_GET_GPUPROPS, &gp) < 0) {
++      free(buf);
++      return -1;
++   }
++
++   uint32_t prod_id = 0, major_rev = 0, minor_rev = 0, status_rev = 0;
++   uint32_t thread_features = 0;
++
++   size_t off = 0;
++   while (off + 4 <= (size_t)sz) {
++      uint32_t hdr = 0;
++      memcpy(&hdr, buf + off, 4);
++      off += 4;
++      uint32_t pid = hdr >> 2;
++      uint32_t vsz = 1U << (hdr & 3U);
++      if (off + vsz > (size_t)sz)
++         break;
++      uint64_t val = 0;
++      memcpy(&val, buf + off, vsz);
++      off += vsz;
++
++      switch (pid) {
++      case 1:  prod_id = (uint32_t)val; break;
++      case 2:  status_rev = (uint32_t)val; break;
++      case 3:  minor_rev = (uint32_t)val; break;
++      case 4:  major_rev = (uint32_t)val; break;
++      case 25: props->shader_present = val; break;
++      case 29: props->l2_features = val; break;
++      case 31: props->mem_features = (uint32_t)val; break;
++      case 32: props->mmu_features = (uint32_t)val; break;
++      case 51: props->tiler_features = (uint32_t)val; break;
++      case 52: props->texture_features[0] = (uint32_t)val; break;
++      case 53: props->texture_features[1] = (uint32_t)val; break;
++      case 54: props->texture_features[2] = (uint32_t)val; break;
++      case 81: props->texture_features[3] = (uint32_t)val; break;
++      case 55: props->gpu_id = val; break;
++      case 56: props->max_threads_per_core = (uint32_t)val; break;
++      case 57: props->max_threads_per_wg = (uint32_t)val; break;
++      case 59: thread_features = (uint32_t)val; break;
++      case 82: props->afbc_features = (uint32_t)val; break;
++      case 84: props->max_tls_instance_per_core = (uint32_t)val; break;
++      default: break;
++      }
++   }
++   free(buf);
++
++   if (!props->gpu_id && prod_id) {
++      props->gpu_id = ((uint64_t)prod_id << 16) | ((uint64_t)major_rev << 12) |
++                      ((uint64_t)minor_rev << 4) | status_rev;
++   }
++   if (!props->shader_present)
++      props->shader_present = 0x5;
++   if (!props->max_threads_per_core)
++      props->max_threads_per_core = 512;
++   if (!props->max_threads_per_wg)
++      props->max_threads_per_wg = props->max_threads_per_core;
++
++   props->max_tasks_per_core = MAX2(thread_features >> 24, 1);
++   props->num_registers_per_core = thread_features & 0xffff;
++   if (!props->num_registers_per_core)
++      props->num_registers_per_core = props->max_threads_per_core * 32;
++   if (!props->max_tls_instance_per_core)
++      props->max_tls_instance_per_core = props->max_threads_per_core;
++
++   props->gpu_can_query_timestamp = true;
++   props->timestamp_device_coherent = true;
++   props->timestamp_frequency = 13000000ULL; /* 13 MHz AGT from mali_platform.config */
++   props->timestamp_cycles_to_ns_factor = 1000000000.0 / (double)props->timestamp_frequency;
++
++   props->allowed_group_priorities_mask =
++      PAN_KMOD_GROUP_ALLOW_PRIORITY_LOW |
++      PAN_KMOD_GROUP_ALLOW_PRIORITY_MEDIUM |
++      PAN_KMOD_GROUP_ALLOW_PRIORITY_HIGH;
++
++   props->supported_bo_flags =
++      PAN_KMOD_BO_FLAG_EXECUTABLE |
++      PAN_KMOD_BO_FLAG_ALLOC_ON_FAULT |
++      PAN_KMOD_BO_FLAG_NO_MMAP;
++
++   props->pgsize_bitmap = PAN_PGSIZE_4K;
++   props->supports_madvise = false;
++   props->is_io_coherent = false;
++
++   return 0;
++}
++
++/* ==================== pan_kmod_ops Implementation ==================== */
++
++const struct pan_kmod_ops kbase_kmod_ops;
++
++static struct pan_kmod_dev *
++kbase_kmod_dev_create(int fd, uint32_t flags,
++                      const struct pan_kmod_allocator *allocator)
++{
++   struct kbase_ioctl_version_check ver = { .major = 11, .minor = 0 };
++   if (ioctl(fd, (int)KBASE_IOCTL_VERSION_CHECK, &ver) < 0)
++      return NULL;
++
++   struct kbase_ioctl_set_flags sf = { .create_flags = 0 };
++   if (ioctl(fd, (int)KBASE_IOCTL_SET_FLAGS, &sf) < 0 && errno != EINVAL)
++      return NULL;
++
++   void *track = mmap(NULL, 4096, PROT_NONE, MAP_SHARED, fd, (off_t)KBASE_TRACKING_OFFSET);
++
++   struct kbase_ioctl_mem_exec_init exec_init = { .va_pages = 16384 };
++   (void)ioctl(fd, (int)KBASE_IOCTL_MEM_EXEC_INIT, &exec_init);
++
++   struct kbase_kmod_dev *kdev = pan_kmod_alloc(allocator, sizeof(*kdev));
++   if (!kdev) {
++      if (track != MAP_FAILED) munmap(track, 4096);
++      return NULL;
++   }
++
++   kdev->tracking_map = track;
++   kdev->next_bo_handle = 1;
++   kdev->next_atom_num = 1;
++   pthread_mutex_init(&kdev->submit_lock, NULL);
++
++   struct pan_kmod_driver drv_info = {
++      .version = { .major = 1, .minor = 5 },
++   };
++
++   struct util_sync_provider *sp = kbase_sync_provider_create(kdev);
++   if (!sp) {
++      if (track != MAP_FAILED) munmap(track, 4096);
++      pan_kmod_free(allocator, kdev);
++      return NULL;
++   }
++
++   if (pan_kmod_dev_init(&kdev->base, fd, flags, &drv_info, allocator,
++                         &kbase_kmod_ops, sp)) {
++      sp->finalize(sp);
++      if (track != MAP_FAILED) munmap(track, 4096);
++      pan_kmod_free(allocator, kdev);
++      return NULL;
++   }
++
++   if (kbase_query_gpuprops(kdev) < 0) {
++      pan_kmod_dev_cleanup(&kdev->base);
++      if (track != MAP_FAILED) munmap(track, 4096);
++      pan_kmod_free(allocator, kdev);
++      return NULL;
++   }
++
++   kbase_register_dev(kdev);
++   return &kdev->base;
++}
++
++static void
++kbase_kmod_dev_destroy(struct pan_kmod_dev *dev)
++{
++   struct kbase_kmod_dev *kdev = container_of(dev, struct kbase_kmod_dev, base);
++   kbase_unregister_dev(kdev);
++   if (kdev->tracking_map && kdev->tracking_map != MAP_FAILED)
++      munmap(kdev->tracking_map, 4096);
++   pthread_mutex_destroy(&kdev->submit_lock);
++   pan_kmod_dev_cleanup(dev);
++   pan_kmod_free(dev->allocator, kdev);
++}
++
++static struct pan_kmod_va_range
++kbase_kmod_dev_query_user_va_range(const struct pan_kmod_dev *dev)
++{
++   (void)dev;
++   return (struct pan_kmod_va_range){
++      .start = 0x1000000ULL,
++      .size = (1ULL << 39) - 0x1000000ULL,
++   };
++}
++
++static struct pan_kmod_bo *
++kbase_kmod_bo_alloc(struct pan_kmod_dev *dev, struct pan_kmod_vm *exclusive_vm,
++                    uint64_t size, uint32_t flags)
++{
++   struct kbase_kmod_dev *kdev = container_of(dev, struct kbase_kmod_dev, base);
++   struct kbase_kmod_bo *kbo = pan_kmod_dev_alloc(dev, sizeof(*kbo));
++   if (!kbo)
++      return NULL;
++
++   uint64_t aligned_size = ALIGN_POT(MAX2(size, 4096ULL), 4096ULL);
++   uint64_t pages = aligned_size >> 12;
++   bool is_exec = (flags & PAN_KMOD_BO_FLAG_EXECUTABLE) != 0;
++
++   union kbase_ioctl_mem_alloc ma;
++   memset(&ma, 0, sizeof(ma));
++   ma.in.va_pages = pages;
++   ma.in.commit_pages = pages;
++   ma.in.extent = 0;
++   ma.in.flags = is_exec ? KBASE_MEM_FLAGS_EXEC : KBASE_MEM_FLAGS_SAME_VA;
++
++   if (ioctl(dev->fd, (int)KBASE_IOCTL_MEM_ALLOC, &ma) < 0) {
++      pan_kmod_dev_free(dev, kbo);
++      return NULL;
++   }
++
++   kbo->cookie = ma.out.gpu_va;
++   kbo->is_same_va = !is_exec;
++
++   if (kbo->is_same_va) {
++      void *ptr = mmap(NULL, (size_t)aligned_size, PROT_READ | PROT_WRITE,
++                       MAP_SHARED, dev->fd, (off_t)kbo->cookie);
++      if (ptr == MAP_FAILED) {
++         pan_kmod_dev_free(dev, kbo);
++         return NULL;
++      }
++      kbo->cpu_ptr = ptr;
++      kbo->gpu_va = (uint64_t)(uintptr_t)ptr;
++   } else {
++      kbo->gpu_va = ma.out.gpu_va;
++      kbo->cpu_ptr = NULL;
++   }
++
++   uint32_t handle = p_atomic_inc_return(&kdev->next_bo_handle);
++   pan_kmod_bo_init(&kbo->base, dev, exclusive_vm, aligned_size, flags, handle);
++   return &kbo->base;
++}
++
++static void
++kbase_kmod_bo_free(struct pan_kmod_bo *bo)
++{
++   struct kbase_kmod_bo *kbo = container_of(bo, struct kbase_kmod_bo, base);
++   struct pan_kmod_dev *dev = bo->dev;
++
++   pan_kmod_bo_cleanup(bo);
++
++   if (kbo->cpu_ptr && kbo->cpu_ptr != MAP_FAILED)
++      munmap(kbo->cpu_ptr, (size_t)bo->size);
++
++   if (!kbo->is_same_va && kbo->gpu_va) {
++      struct kbase_ioctl_mem_free mf = { .gpu_addr = kbo->gpu_va };
++      (void)ioctl(dev->fd, (int)KBASE_IOCTL_MEM_FREE, &mf);
++   }
++
++   pan_kmod_dev_free(dev, kbo);
++}
++
++static struct pan_kmod_bo *
++kbase_kmod_bo_import(struct pan_kmod_dev *dev, int fd)
++{
++   struct kbase_kmod_dev *kdev = container_of(dev, struct kbase_kmod_dev, base);
++   struct kbase_kmod_bo *kbo = pan_kmod_dev_alloc(dev, sizeof(*kbo));
++   if (!kbo)
++      return NULL;
++
++   int dmabuf_fd = fd;
++   union kbase_ioctl_mem_import mi;
++   static const uint64_t try_flags[] = {
++      KBASE_MEM_FLAGS_IMPORT, /* CPU_RD|CPU_WR|GPU_RD|GPU_WR|COHERENT_LOCAL|SAME_VA */
++      0x0000080fULL,          /* CPU_RD|CPU_WR|GPU_RD|GPU_WR|COHERENT_LOCAL */
++      0x0000000fULL,          /* CPU_RD|CPU_WR|GPU_RD|GPU_WR */
++   };
++
++   int ret = -1;
++   for (unsigned i = 0; i < ARRAY_SIZE(try_flags); i++) {
++      memset(&mi, 0, sizeof(mi));
++      mi.in.flags = try_flags[i];
++      mi.in.phandle = (uint64_t)(uintptr_t)&dmabuf_fd;
++      mi.in.type = KBASE_MEM_IMPORT_TYPE_UMM;
++      ret = ioctl(dev->fd, (int)KBASE_IOCTL_MEM_IMPORT, &mi);
++      if (ret == 0)
++         break;
++   }
++   if (ret < 0) {
++      mesa_loge("kbase_kmod_bo_import: KBASE_IOCTL_MEM_IMPORT failed for fd=%d (errno=%d)",
++                fd, errno);
++      pan_kmod_dev_free(dev, kbo);
++      return NULL;
++   }
++
++   uint64_t size = mi.out.va_pages << 12;
++   if (size == 0) {
++      off_t end = lseek(fd, 0, SEEK_END);
++      if (end > 0)
++         size = ALIGN_POT((uint64_t)end, 4096ULL);
++   }
++
++   kbo->cookie = mi.out.gpu_va;
++   if (mi.out.flags & KBASE_MEM_NEED_MMAP) {
++      void *ptr = mmap(NULL, (size_t)size, PROT_READ | PROT_WRITE,
++                       MAP_SHARED, dev->fd, (off_t)kbo->cookie);
++      if (ptr == MAP_FAILED) {
++         mesa_loge("kbase_kmod_bo_import: mmap failed for imported cookie=0x%llx size=%llu (errno=%d)",
++                   (unsigned long long)kbo->cookie, (unsigned long long)size, errno);
++         pan_kmod_dev_free(dev, kbo);
++         return NULL;
++      }
++      kbo->is_same_va = true;
++      kbo->cpu_ptr = ptr;
++      kbo->gpu_va = (uint64_t)(uintptr_t)ptr;
++   } else {
++      kbo->is_same_va = false;
++      kbo->cpu_ptr = NULL;
++      kbo->gpu_va = mi.out.gpu_va;
++   }
++
++   uint32_t handle = p_atomic_inc_return(&kdev->next_bo_handle);
++   pan_kmod_bo_init(&kbo->base, dev, NULL, size, PAN_KMOD_BO_FLAG_IMPORTED, handle);
++   return &kbo->base;
++}
++
++static int
++kbase_kmod_bo_export(struct pan_kmod_bo *bo)
++{
++   (void)bo;
++   errno = ENOTSUP;
++   return -1;
++}
++
++static void *
++kbase_kmod_bo_mmap(struct pan_kmod_bo *bo, int prot, int flags, void *host_addr)
++{
++   struct kbase_kmod_bo *kbo = container_of(bo, struct kbase_kmod_bo, base);
++   (void)flags; (void)host_addr;
++
++   if (kbo->cpu_ptr && kbo->cpu_ptr != MAP_FAILED)
++      return kbo->cpu_ptr;
++
++   void *ptr = mmap(NULL, (size_t)bo->size, prot ? prot : (PROT_READ | PROT_WRITE),
++                    MAP_SHARED, bo->dev->fd, (off_t)kbo->cookie);
++   if (ptr == MAP_FAILED)
++      return MAP_FAILED;
++
++   kbo->cpu_ptr = ptr;
++   return ptr;
++}
++
++bool
++pan_kmod_is_kbase_fd(int fd)
++{
++   return kbase_find_dev_by_fd(fd) != NULL;
++}
++
++static int
++kbase_kmod_flush_bo_map_syncs(struct pan_kmod_dev *dev)
++{
++   (void)dev;
++   __sync_synchronize();
++   return 0;
++}
++
++static bool
++kbase_kmod_bo_wait(struct pan_kmod_bo *bo, int64_t timeout_ns,
++                   bool for_read_only_access)
++{
++   (void)bo; (void)timeout_ns; (void)for_read_only_access;
++   return true;
++}
++
++static struct pan_kmod_vm *
++kbase_kmod_vm_create(struct pan_kmod_dev *dev, uint32_t flags,
++                     uint64_t va_start, uint64_t va_range)
++{
++   (void)va_start; (void)va_range;
++   struct kbase_kmod_vm *kvm = pan_kmod_dev_alloc(dev, sizeof(*kvm));
++   if (!kvm)
++      return NULL;
++   pan_kmod_vm_init(&kvm->base, dev, 0, flags);
++   return &kvm->base;
++}
++
++static void
++kbase_kmod_vm_destroy(struct pan_kmod_vm *vm)
++{
++   struct kbase_kmod_vm *kvm = container_of(vm, struct kbase_kmod_vm, base);
++   pan_kmod_vm_cleanup(vm);
++   pan_kmod_dev_free(vm->dev, kvm);
++}
++
++static int
++kbase_kmod_vm_bind(struct pan_kmod_vm *vm, enum pan_kmod_vm_op_mode mode,
++                   struct pan_kmod_vm_op *ops, uint32_t op_count)
++{
++   (void)vm; (void)mode;
++   for (uint32_t i = 0; i < op_count; ++i) {
++      if (ops[i].type == PAN_KMOD_VM_OP_TYPE_MAP && ops[i].map.bo) {
++         struct kbase_kmod_bo *kbo =
++            container_of(ops[i].map.bo, struct kbase_kmod_bo, base);
++         ops[i].va.start = kbo->gpu_va + (uint64_t)ops[i].map.bo_offset;
++      }
++   }
++   return 0;
++}
++
++static uint64_t
++kbase_kmod_query_timestamp(const struct pan_kmod_dev *dev)
++{
++   struct timespec ts;
++   clock_gettime(CLOCK_MONOTONIC, &ts);
++   uint64_t ns = (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
++   return (ns * dev->props.timestamp_frequency) / 1000000000ULL;
++}
++
++static void
++kbase_kmod_bo_set_label(struct pan_kmod_dev *dev, struct pan_kmod_bo *bo,
++                        const char *label)
++{
++   (void)dev; (void)bo; (void)label;
++}
++
++/* ==================== kbase pan_kmod_ioctl Interceptor ==================== */
++
++static int
++kbase_submit_jc(struct kbase_kmod_dev *kdev, struct drm_panfrost_submit *sub)
++{
++   if (sub->in_sync_count > 0 && sub->in_syncs) {
++      const uint32_t *in_syncs = (const uint32_t *)(uintptr_t)sub->in_syncs;
++      kbase_sync_wait(kdev, in_syncs, sub->in_sync_count, INT64_MAX,
++                      DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL, NULL);
++   }
++
++   __sync_synchronize();
++
++   pthread_mutex_lock(&kdev->submit_lock);
++   uint8_t atom[72];
++   memset(atom, 0, sizeof(atom));
++   uint64_t jc = sub->jc;
++   uint64_t udata0 = 0x50414E564B000001ULL; /* "PANVK" */
++   uint32_t core_req = (sub->requirements & PANFROST_JD_REQ_FS) ? 0x00000041U : 0x0000004eU;
++   uint8_t anum = kdev->next_atom_num++;
++   if (anum == 0) anum = kdev->next_atom_num++;
++
++   memcpy(atom + 0x08, &jc, 8);
++   memcpy(atom + 0x10, &udata0, 8);
++   atom[0x30] = anum;
++   atom[0x31] = 0;
++   memcpy(atom + 0x34, &core_req, 4);
++
++   struct kbase_ioctl_job_submit js = {
++      .addr = (uint64_t)(uintptr_t)atom,
++      .nr_atoms = 1,
++      .stride = sizeof(atom),
++   };
++
++   int ret = ioctl(kdev->base.fd, (int)KBASE_IOCTL_JOB_SUBMIT, &js);
++   if (ret == 0) {
++      struct pollfd pfd = { .fd = kdev->base.fd, .events = POLLIN };
++      if (poll(&pfd, 1, 5000) > 0) {
++         uint8_t ev[64];
++         ssize_t n = read(kdev->base.fd, ev, sizeof(ev));
++         if (n >= 4) {
++            uint32_t ev_code = 0;
++            memcpy(&ev_code, ev, 4);
++            if (ev_code != 1) {
++               mesa_loge("kbase_submit_jc: GPU job finished with event_code=0x%x (jc=0x%llx)",
++                         ev_code, (unsigned long long)jc);
++               ret = -1;
++               errno = EIO;
++            }
++         }
++      } else {
++         mesa_loge("kbase_submit_jc: poll timed out waiting for jc=0x%llx",
++                   (unsigned long long)jc);
++         ret = -1;
++         errno = ETIMEDOUT;
++      }
++   }
++   pthread_mutex_unlock(&kdev->submit_lock);
++
++   if (ret == 0 && sub->out_sync) {
++      uint32_t out = sub->out_sync;
++      kbase_sync_signal(kdev, &out, 1);
++   }
++
++   return ret;
++}
++
++int
++pan_kmod_kbase_ioctl(int fd, unsigned long op, void *arg)
++{
++   struct kbase_kmod_dev *kdev = kbase_find_dev_by_fd(fd);
++   if (!kdev)
++      return drmIoctl(fd, op, arg);
++
++   if (_IOC_TYPE(op) == DRM_IOCTL_BASE) {
++      switch (_IOC_NR(op)) {
++      case DRM_COMMAND_BASE + DRM_PANFROST_SUBMIT:
++         return kbase_submit_jc(kdev, (struct drm_panfrost_submit *)arg);
++
++      case 0xBF: { /* DRM_IOCTL_SYNCOBJ_CREATE */
++         struct drm_syncobj_create *req = arg;
++         return kbase_sync_create(kdev, req->flags, &req->handle);
++      }
++      case 0xC0: { /* DRM_IOCTL_SYNCOBJ_DESTROY */
++         struct drm_syncobj_destroy *req = arg;
++         return kbase_sync_destroy(kdev, req->handle);
++      }
++      case 0xC1: { /* DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD (16B or 24B) */
++         struct drm_syncobj_handle *req = arg;
++         return kbase_sync_export_fd(kdev, req->handle, &req->fd);
++      }
++      case 0xC2: { /* DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE (16B or 24B) */
++         struct drm_syncobj_handle *req = arg;
++         if (req->flags & DRM_SYNCOBJ_FD_TO_HANDLE_FLAGS_IMPORT_SYNC_FILE)
++            return kbase_sync_import_fd(kdev, req->handle, req->fd);
++         if (kbase_sync_create(kdev, 0, &req->handle) < 0)
++            return -1;
++         return kbase_sync_import_fd(kdev, req->handle, req->fd);
++      }
++      case 0xC3: { /* DRM_IOCTL_SYNCOBJ_WAIT */
++         struct drm_syncobj_wait *req = arg;
++         return kbase_sync_wait(kdev, (const uint32_t *)(uintptr_t)req->handles,
++                                req->count_handles, req->timeout_nsec, req->flags,
++                                &req->first_signaled);
++      }
++      case 0xC4: { /* DRM_IOCTL_SYNCOBJ_RESET */
++         struct drm_syncobj_array *req = arg;
++         return kbase_sync_reset(kdev, (const uint32_t *)(uintptr_t)req->handles,
++                                 req->count_handles);
++      }
++      case 0xC5: { /* DRM_IOCTL_SYNCOBJ_SIGNAL */
++         struct drm_syncobj_array *req = arg;
++         return kbase_sync_signal(kdev, (const uint32_t *)(uintptr_t)req->handles,
++                                  req->count_handles);
++      }
++      case 0xCC: { /* DRM_IOCTL_SYNCOBJ_TRANSFER */
++         struct drm_syncobj_transfer *req = arg;
++         return kbase_sync_transfer(req->dst_handle, req->src_handle);
++      }
++      default:
++         break;
++      }
++   }
++
++   return drmIoctl(fd, op, arg);
++}
++
++const struct pan_kmod_ops kbase_kmod_ops = {
++   .dev_create = kbase_kmod_dev_create,
++   .dev_destroy = kbase_kmod_dev_destroy,
++   .dev_query_user_va_range = kbase_kmod_dev_query_user_va_range,
++   .bo_alloc = kbase_kmod_bo_alloc,
++   .bo_free = kbase_kmod_bo_free,
++   .bo_import = kbase_kmod_bo_import,
++   .bo_export = kbase_kmod_bo_export,
++   .bo_mmap = kbase_kmod_bo_mmap,
++   .flush_bo_map_syncs = kbase_kmod_flush_bo_map_syncs,
++   .bo_wait = kbase_kmod_bo_wait,
++   .vm_create = kbase_kmod_vm_create,
++   .vm_destroy = kbase_kmod_vm_destroy,
++   .vm_bind = kbase_kmod_vm_bind,
++   .query_timestamp = kbase_kmod_query_timestamp,
++   .bo_set_label = kbase_kmod_bo_set_label,
++};
