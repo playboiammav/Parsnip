@@ -1,0 +1,54 @@
+#version 450
+/*
+ * Copyright (c) 2026 Ammar Ashraf (playboiammav)
+ * SPDX-License-Identifier: MIT
+ *
+ * Parsnip Depth-Only Compute Blit (D32_SFLOAT & D16_UNORM, supports sub-1x scaling).
+ */
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(std430, binding = 0) readonly buffer SrcDepth { uint src_words[]; };
+layout(std430, binding = 1) writeonly buffer DstDepth { uint dst_words[]; };
+
+layout(push_constant) uniform PC {
+    uint src_w;
+    uint src_h;
+    int  src_x0;
+    int  src_y0;
+    int  src_dx;
+    int  src_dy;
+    uint dst_w;
+    uint dst_h;
+    uint is_d16;
+    uint dst_word_off;
+} pc;
+
+void main() {
+    uint x = gl_GlobalInvocationID.x;
+    uint y = gl_GlobalInvocationID.y;
+    if (x >= pc.dst_w || y >= pc.dst_h) return;
+
+    float u = (float(x) + 0.5) / float(pc.dst_w);
+    float v = (float(y) + 0.5) / float(pc.dst_h);
+    int sx = clamp(int(floor(float(pc.src_x0) + u * float(pc.src_dx))), 0, int(pc.src_w) - 1);
+    int sy = clamp(int(floor(float(pc.src_y0) + v * float(pc.src_dy))), 0, int(pc.src_h) - 1);
+
+    uint src_idx = uint(sy) * pc.src_w + uint(sx);
+    uint dst_idx = y * pc.dst_w + x;
+
+    if (pc.is_d16 == 0u) {
+        dst_words[pc.dst_word_off + dst_idx] = src_words[src_idx];
+    } else {
+        /* 2 pixels per uint32 for D16_UNORM; only even x writes packed pair */
+        if ((x & 1u) != 0u) return;
+        uint w0 = (src_words[src_idx >> 1] >> ((src_idx & 1u) * 16u)) & 0xffffu;
+        uint w1 = w0;
+        if (x + 1u < pc.dst_w) {
+            float u1 = (float(x + 1u) + 0.5) / float(pc.dst_w);
+            int sx1 = clamp(int(floor(float(pc.src_x0) + u1 * float(pc.src_dx))), 0, int(pc.src_w) - 1);
+            uint src_idx1 = uint(sy) * pc.src_w + uint(sx1);
+            w1 = (src_words[src_idx1 >> 1] >> ((src_idx1 & 1u) * 16u)) & 0xffffu;
+        }
+        dst_words[pc.dst_word_off + (dst_idx >> 1)] = w0 | (w1 << 16);
+    }
+}

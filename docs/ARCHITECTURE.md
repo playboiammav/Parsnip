@@ -140,3 +140,13 @@ Furthermore, `pan_kmod_kbase_ioctl` dispatches DRM syncobj ioctls by `_IOC_NR(op
 - **Driver-Side GPU Load & VRAM Telemetry (`kbase_kmod.c`):** Tracks live allocated `kbase` BO VRAM bytes (`g_kbase_vram_bytes`), submit rate, and active GPU busy time, writing MangoHud-compatible `gpu_load_pct`, `vram_used_mb`, `vram_budget_mb`, and `submits_per_sec` to `$TMPDIR/parsnip_stats.txt` (or `/data/local/tmp/parsnip_stats.txt`) when `PARSNIP_HUD_STATS=1` (`hud_stats=1` in `parsnip_env.txt`).
 - **CSF Tiler OOM Incremental Rendering (`kbase_kmod.c`):** Sets `BASE_CSF_TILER_OOM_IR` on `CS_QUEUE_GROUP_CREATE` for `v11–v13` by default (overrideable via `PANVK_KBASE_TILER_IR=0`).
 - **Standalone `parsnip-probe` CLI & Magisk Systemless Module:** Zero-Termux-dependency `arm64-v8a` diagnostic CLI (`libdl.so`, `libm.so`, `libc.so` only) + systemless Magisk/KernelSU/APatch module auto-detecting `/vendor/lib64/hw/vulkan.*.so` without touching `/vendor`.
+
+---
+
+## v11.0 (`r13`) 100-Issue Master Fix Edition Additions
+
+- **Huawei Kirin 980/990 & `v14`/`v15` Safety (`kbase_kmod.c` / `panvk_image.c`):** Added `kirin56` (`56`-byte stride) to `kbase_atom_specs[4]`, `timestamp_frequency == 0 -> 1 GHz` fallback, automatic Kirin AFBC disable (`kirin`/`hi36`/`hi62` or `PARSNIP_FORCE_LINEAR=1`), `BASE_CSF_TILER_OOM_IR` auto-disabled on `v14` (`Mali-G1-Ultra`), and clear diagnostic logging on `arch_major >= 15`.
+- **ARMSX2 `ROAA` + `ASTC` + `EDS3` (`panvk_vX_physical_device.c`):** Enabled `VK_EXT_rasterization_order_attachment_access` & `VK_ARM_rasterization_order_attachment_access` for `PAN_ARCH >= 9` (`143` extensions total) and gated `VK_KHR_internally_synchronized_queues` off for Vulkan 1.0 instances.
+- **Depth-Only Transfer & Blit Fix (`panvk_image.c` / `bcn_depth_blit.comp` / `panvk_bcn_builtin.c`):** Disabled AFBC on transfer/blit depth-stencil images (fixing `v9` JM `D32_SFLOAT` returning `0.0000`) and added a compute depth-blit path (`D32_SFLOAT` & `D16_UNORM`, sub-`1×` Eden `BlitScaleHelper` verified at exact `0.3750`).
+- **Emulator Hardening (`panvk_device_memory.c` / `bc6h_decode.comp` / `panvk_bcn_builtin.c`):** Added `panvk_GetMemoryFdPropertiesKHR` non-zero `memoryTypeBits` fallback, `PARSNIP_FP16_CLAMP=1` (`[-65504.0, +65504.0]` finite clamp for Switch HDR bloom), and `PARSNIP_MSAA2X_FALLBACK=4x|1x|off` safe remap for `VK_SAMPLE_COUNT_2_BIT`.
+- **100-Issue Ecosystem Audit:** Documented in [docs/AUDIT_100_ISSUES.md](AUDIT_100_ISSUES.md).

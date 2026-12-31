@@ -127,6 +127,11 @@ int main(int argc, char **argv) {
            has_ext(exts, ecnt, "VK_KHR_shader_integer_dot_product") ? "YES" : "NO",
            has_ext(exts, ecnt, "VK_KHR_sampler_ycbcr_conversion") ? "YES" : "NO",
            has_ext(exts, ecnt, "VK_EXT_memory_budget") ? "YES" : "NO");
+    printf("| **ARMSX2 / ASTC / EDS3** | `ROAA=%s` `astcDecode=%s` `EDS3=%s` `dynUnused=%s` |\n",
+           has_ext(exts, ecnt, "VK_EXT_rasterization_order_attachment_access") ? "YES" : "NO",
+           has_ext(exts, ecnt, "VK_EXT_astc_decode_mode") ? "YES" : "NO",
+           has_ext(exts, ecnt, "VK_EXT_extended_dynamic_state3") ? "YES" : "NO",
+           has_ext(exts, ecnt, "VK_EXT_dynamic_rendering_unused_attachments") ? "YES" : "NO");
     printf("\nStatus: **PASS**\n");
 
     free(exts);

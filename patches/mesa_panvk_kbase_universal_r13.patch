@@ -1028,7 +1028,7 @@ index b6f4a2b..186686f 100644
 +   return res;
  }
 diff --git a/src/panfrost/vulkan/panvk_device_memory.c b/src/panfrost/vulkan/panvk_device_memory.c
-index baf3db2..f126b35 100644
+index baf3db2..0051c68 100644
 --- a/src/panfrost/vulkan/panvk_device_memory.c
 +++ b/src/panfrost/vulkan/panvk_device_memory.c
 @@ -117,9 +117,16 @@ panvk_AllocateMemory(VkDevice _device,
@@ -1074,19 +1074,56 @@ index baf3db2..f126b35 100644
        ASSERTED int ret = os_munmap(mem->addr.host, pan_kmod_bo_size(mem->bo));
        assert(!ret);
     }
+@@ -516,6 +523,9 @@ panvk_GetMemoryFdPropertiesKHR(VkDevice _device,
+       pMemoryFdProperties->memoryTypeBits |= BITFIELD_BIT(i);
+    }
+ 
++   if (pMemoryFdProperties->memoryTypeBits == 0 && phys_dev->memory.type_count > 0)
++      pMemoryFdProperties->memoryTypeBits = BITFIELD_BIT(0);
++
+    pan_kmod_bo_put(bo);
+    return VK_SUCCESS;
+ }
 diff --git a/src/panfrost/vulkan/panvk_image.c b/src/panfrost/vulkan/panvk_image.c
-index e1ae24c..ae15181 100644
+index e1ae24c..7bbc813 100644
 --- a/src/panfrost/vulkan/panvk_image.c
 +++ b/src/panfrost/vulkan/panvk_image.c
-@@ -178,8 +178,9 @@ panvk_image_can_use_mod(struct panvk_image *image,
+@@ -178,8 +178,36 @@ panvk_image_can_use_mod(struct panvk_image *image,
            image->vk.tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT);
  
     if (drm_is_afbc(mod)) {
 -      /* AFBC explicitly disabled. */
 -      if (PANVK_DEBUG(NO_AFBC))
-+      /* AFBC explicitly disabled via PANVK_DEBUG=noafbc or PANVK_NOAFBC=1. */
++      /* AFBC explicitly disabled via PANVK_DEBUG=noafbc, PANVK_NOAFBC=1,
++       * PARSNIP_FORCE_LINEAR=1, or Huawei Kirin auto-detection. */
 +      const char *noafbc_env = getenv("PANVK_NOAFBC");
-+      if (PANVK_DEBUG(NO_AFBC) || (noafbc_env && noafbc_env[0] == '1'))
++      const char *linear_env = getenv("PARSNIP_FORCE_LINEAR");
++      if (PANVK_DEBUG(NO_AFBC) || (noafbc_env && noafbc_env[0] == '1') ||
++          (linear_env && linear_env[0] == '1'))
++         return false;
++#if DETECT_OS_ANDROID
++      static int s_kirin_checked = 0;
++      static bool s_is_kirin = false;
++      if (!s_kirin_checked) {
++         s_kirin_checked = 1;
++         char hw[92] = {0}, plat[92] = {0};
++         extern int __system_property_get(const char *, char *) __attribute__((weak));
++         if (__system_property_get) {
++            __system_property_get("ro.hardware", hw);
++            __system_property_get("ro.board.platform", plat);
++            if (strstr(hw, "kirin") || strstr(hw, "hi36") || strstr(hw, "hi62") ||
++                strstr(plat, "kirin") || strstr(plat, "hi36") || strstr(plat, "hi62"))
++               s_is_kirin = true;
++         }
++      }
++      if (s_is_kirin)
++         return false;
++#endif
++
++      /* Disable AFBC on depth/stencil images used for transfer/blit so depth-only
++       * CopyImageToBuffer & BlitImage (e.g. Eden BlitScaleHelper) stay bit-exact. */
++      if (vk_format_is_depth_or_stencil(image->vk.format) &&
++          (image->vk.usage & (VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)))
           return false;
  
        /* The application asked for an uncompressed image. */
@@ -1240,7 +1277,7 @@ index 0e7a6ce..856b52a 100644
  struct panvk_pool_properties {
     /* BO flags to use in the pool */
 diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
-index 9c14f7f..801cd48 100644
+index 9c14f7f..3ab5296 100644
 --- a/src/panfrost/vulkan/panvk_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_physical_device.c
 @@ -31,6 +31,9 @@
@@ -1304,7 +1341,7 @@ index 9c14f7f..801cd48 100644
     _mesa_blake3_update(&blake3_ctx, &device->kmod.dev->props.gpu_id,
                       sizeof(device->kmod.dev->props.gpu_id));
  
-+   static const char parsnip_ver[] = "Parsnip-v10.0-r12";
++   static const char parsnip_ver[] = "Parsnip-v11.0-r13";
 +   _mesa_blake3_update(&blake3_ctx, parsnip_ver, sizeof(parsnip_ver));
 +
     unsigned char blake3[BLAKE3_KEY_LEN];
@@ -1487,7 +1524,7 @@ index b428348..b5aa934 100644
     if (!device->kmod.dev) {
        result = panvk_errorf(instance, VK_ERROR_OUT_OF_HOST_MEMORY,
 diff --git a/src/panfrost/vulkan/panvk_vX_physical_device.c b/src/panfrost/vulkan/panvk_vX_physical_device.c
-index c342e59..f6a79af 100644
+index c342e59..27fa2f9 100644
 --- a/src/panfrost/vulkan/panvk_vX_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_vX_physical_device.c
 @@ -50,7 +50,10 @@ panvk_per_arch(get_physical_device_extensions)(
@@ -1502,7 +1539,17 @@ index c342e59..f6a79af 100644
        .KHR_copy_commands2 = true,
        .KHR_copy_memory_indirect = PAN_ARCH >= 10,
        .KHR_create_renderpass2 = true,
-@@ -97,7 +100,7 @@ panvk_per_arch(get_physical_device_extensions)(
+@@ -76,7 +79,8 @@ panvk_per_arch(get_physical_device_extensions)(
+       .KHR_image_format_list = true,
+       .KHR_imageless_framebuffer = true,
+       .KHR_index_type_uint8 = true,
+-      .KHR_internally_synchronized_queues = true,
++      .KHR_internally_synchronized_queues =
++         instance->vk.app_info.api_version >= VK_API_VERSION_1_1,
+       .KHR_line_rasterization = true,
+       .KHR_load_store_op_none = true,
+       .KHR_maintenance1 = true,
+@@ -97,7 +101,7 @@ panvk_per_arch(get_physical_device_extensions)(
        .KHR_pipeline_library = true,
        .KHR_push_descriptor = true,
        .KHR_relaxed_block_layout = true,
@@ -1511,16 +1558,28 @@ index c342e59..f6a79af 100644
        .KHR_sampler_mirror_clamp_to_edge = true,
        .KHR_sampler_ycbcr_conversion = true,
        .KHR_separate_depth_stencil_layouts = true,
-@@ -208,7 +211,7 @@ panvk_per_arch(get_physical_device_extensions)(
+@@ -206,9 +210,9 @@ panvk_per_arch(get_physical_device_extensions)(
+       .EXT_primitive_topology_list_restart = true,
+       .EXT_provoking_vertex = true,
        .EXT_queue_family_foreign = true,
-       .EXT_rasterization_order_attachment_access = PAN_ARCH >= 10,
+-      .EXT_rasterization_order_attachment_access = PAN_ARCH >= 10,
++      .EXT_rasterization_order_attachment_access = PAN_ARCH >= 9,
        .EXT_rgba10x6_formats = PAN_ARCH >= 11,
 -      .EXT_robustness2 = PAN_ARCH >= 10,
 +      .EXT_robustness2 = PAN_ARCH >= 9,
        .EXT_sampler_filter_minmax = PAN_ARCH >= 10,
        .EXT_scalar_block_layout = true,
        .EXT_separate_stencil_usage = true,
-@@ -319,7 +322,7 @@ panvk_per_arch(get_physical_device_features)(
+@@ -253,7 +257,7 @@ panvk_per_arch(get_physical_device_extensions)(
+       .ARM_shader_core_builtins = true,
+       .ARM_shader_core_properties = true,
+       .ARM_scheduling_controls = true,
+-      .ARM_rasterization_order_attachment_access = PAN_ARCH >= 10,
++      .ARM_rasterization_order_attachment_access = PAN_ARCH >= 9,
+    };
+ }
+ 
+@@ -319,7 +323,7 @@ panvk_per_arch(get_physical_device_features)(
        .sampleRateShading = true,
        .dualSrcBlend = true,
        .logicOp = true,
@@ -1529,7 +1588,7 @@ index c342e59..f6a79af 100644
        .drawIndirectFirstInstance = true,
        .depthClamp = true,
        .depthBiasClamp = true,
-@@ -393,7 +396,7 @@ panvk_per_arch(get_physical_device_features)(
+@@ -393,7 +397,7 @@ panvk_per_arch(get_physical_device_features)(
        .storagePushConstant8 = true,
        .shaderBufferInt64Atomics = PAN_ARCH >= 9,
        .shaderSharedInt64Atomics = PAN_ARCH >= 9,
@@ -1538,7 +1597,7 @@ index c342e59..f6a79af 100644
        .shaderInt8 = true,
        /* In theory, update-after-bind is supported on bifrost, but the
         * descriptor limits would be too low for the descriptorIndexing feature.
-@@ -491,7 +494,8 @@ panvk_per_arch(get_physical_device_features)(
+@@ -491,7 +495,8 @@ panvk_per_arch(get_physical_device_features)(
        .computeDerivativeGroupLinear = PAN_ARCH >= 9,
  
        /* VK_KHR_cooperative_matrix */
@@ -1548,7 +1607,7 @@ index c342e59..f6a79af 100644
        .cooperativeMatrixRobustBufferAccess = false,
  
        /* VK_KHR_maintenance7 */
-@@ -642,9 +646,9 @@ panvk_per_arch(get_physical_device_features)(
+@@ -642,9 +647,9 @@ panvk_per_arch(get_physical_device_features)(
        .pipelineExecutableInfo = true,
  
        /* VK_KHR_robustness2 */
@@ -1561,7 +1620,7 @@ index c342e59..f6a79af 100644
  
        /* VK_EXT_shader_tile_image */
        .shaderTileImageColorReadAccess = PAN_ARCH >= 9,
-@@ -746,7 +750,7 @@ panvk_per_arch(get_physical_device_features)(
+@@ -746,7 +751,7 @@ panvk_per_arch(get_physical_device_features)(
        .mutableDescriptorType = PAN_ARCH >= 9,
  
        /* VK_KHR_shader_fma */
@@ -1570,7 +1629,16 @@ index c342e59..f6a79af 100644
        .shaderFmaFloat32 = true,
        .shaderFmaFloat64 = false,
  
-@@ -823,7 +827,7 @@ get_api_version()
+@@ -795,7 +800,7 @@ panvk_per_arch(get_physical_device_features)(
+ #endif
+ 
+       /* VK_EXT_rasterization_order_attachment_access */
+-      .rasterizationOrderColorAttachmentAccess = PAN_ARCH >= 10,
++      .rasterizationOrderColorAttachmentAccess = PAN_ARCH >= 9,
+       .rasterizationOrderDepthAttachmentAccess = PAN_ARCH >= 10,
+       .rasterizationOrderStencilAttachmentAccess = PAN_ARCH >= 10,
+ 
+@@ -823,7 +828,7 @@ get_api_version()
     if (version_override)
        return version_override;
  
@@ -1579,7 +1647,7 @@ index c342e59..f6a79af 100644
        return VK_MAKE_API_VERSION(0, 1, 4, VK_HEADER_VERSION);
  
     return VK_MAKE_API_VERSION(0, 1, 3, VK_HEADER_VERSION);
-@@ -1055,9 +1059,10 @@ panvk_per_arch(get_physical_device_properties)(
+@@ -1055,9 +1060,10 @@ panvk_per_arch(get_physical_device_properties)(
        .storageImageSampleCounts = VK_SAMPLE_COUNT_1_BIT,
        .maxSampleMaskWords = 1,
        .timestampComputeAndGraphics =
@@ -1592,12 +1660,12 @@ index c342e59..f6a79af 100644
        .maxClipDistances = 0,
        .maxCullDistances = 0,
        .maxCombinedClipAndCullDistances = 0,
-@@ -1464,7 +1469,7 @@ panvk_per_arch(get_physical_device_properties)(
+@@ -1464,7 +1470,7 @@ panvk_per_arch(get_physical_device_properties)(
  
     snprintf(properties->driverName, VK_MAX_DRIVER_NAME_SIZE, "panvk");
     snprintf(properties->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
 -            "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
-+            "Mesa " PACKAGE_VERSION " (Parsnip v10.0-r12)");
++            "Mesa " PACKAGE_VERSION " (Parsnip v11.0-r13)");
  
     if (instance->drirc.misc.enable_gs_xfb) {
        properties->maxGeometryShaderInvocations = 32;
@@ -1790,10 +1858,10 @@ index 7148e09..8689be3 100644
  		# That may cause symbol collision, so explicitly demote everything.
 diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
 new file mode 100644
-index 0000000..d220ca3
+index 0000000..547388e
 --- /dev/null
 +++ b/src/panfrost/lib/kmod/kbase_kmod.c
-@@ -0,0 +1,1764 @@
+@@ -0,0 +1,1780 @@
 +/*
 + * SPDX-License-Identifier: MIT
 + * Copyright (c) 2026 Ammar Ashraf (playboiammav)
@@ -2479,7 +2547,15 @@ index 0000000..d220ca3
 +   props->gpu_can_query_timestamp = true;
 +   props->timestamp_device_coherent = true;
 +   props->timestamp_frequency = 13000000ULL; /* 13 MHz AGT from mali_platform.config */
++   if (props->timestamp_frequency == 0)
++      props->timestamp_frequency = 1000000000ULL; /* Kirin 990 TS=0 fallback */
 +   props->timestamp_cycles_to_ns_factor = 1000000000.0 / (double)props->timestamp_frequency;
++
++   uint32_t arch_maj = (uint32_t)((props->gpu_id >> 28) & 0xf);
++   if (arch_maj >= 15) {
++      mesa_loge("Parsnip: Mali v%u (gpu_id=0x%llx, e.g. G2-Ultra-NX) is not yet supported by Mesa 27 PanVK.",
++                arch_maj, (unsigned long long)props->gpu_id);
++   }
 +
 +   props->allowed_group_priorities_mask =
 +      PAN_KMOD_GROUP_ALLOW_PRIORITY_LOW |
@@ -3087,6 +3163,7 @@ index 0000000..d220ca3
 +   KBASE_ATOM_MTK72 = 0,
 +   KBASE_ATOM_ARM72 = 1,
 +   KBASE_ATOM_ARM64 = 2,
++   KBASE_ATOM_KIRIN56 = 3,
 +};
 +
 +struct kbase_atom_spec {
@@ -3099,10 +3176,11 @@ index 0000000..d220ca3
 +   uint32_t off_core_req;
 +};
 +
-+static const struct kbase_atom_spec kbase_atom_specs[3] = {
-+   { "mtk72", 72, 0x08, 0x10, 0x30, 0x31, 0x34 },
-+   { "arm72", 72, 0x00, 0x08, 0x28, 0x29, 0x2c },
-+   { "arm64", 64, 0x00, 0x08, 0x28, 0x29, 0x2c },
++static const struct kbase_atom_spec kbase_atom_specs[4] = {
++   { "mtk72",   72, 0x08, 0x10, 0x30, 0x31, 0x34 },
++   { "arm72",   72, 0x00, 0x08, 0x28, 0x29, 0x2c },
++   { "arm64",   64, 0x00, 0x08, 0x28, 0x29, 0x2c },
++   { "kirin56", 56, 0x00, 0x08, 0x28, 0x29, 0x2c },
 +};
 +
 +static pthread_mutex_t g_atom_probe_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -3153,6 +3231,11 @@ index 0000000..d220ca3
 +      g_atom_probed = true;
 +      pthread_mutex_unlock(&g_atom_probe_lock);
 +      return;
++   } else if (env && strcmp(env, "kirin56") == 0) {
++      g_atom_layout = KBASE_ATOM_KIRIN56;
++      g_atom_probed = true;
++      pthread_mutex_unlock(&g_atom_probe_lock);
++      return;
 +   }
 +
 +   /* Runtime WRITE_VALUE_ZERO probe on a temporary 1-page SAME_VA buffer */
@@ -3167,7 +3250,7 @@ index 0000000..d220ca3
 +      if (p != MAP_FAILED) {
 +         uint64_t base_va = (uint64_t)(uintptr_t)p;
 +         uint64_t target_va = base_va + 0x100;
-+         for (int idx = 0; idx < 3; ++idx) {
++         for (int idx = 0; idx < 4; ++idx) {
 +            const struct kbase_atom_spec *sp = &kbase_atom_specs[idx];
 +            memset(p, 0, 0x120);
 +            uint64_t sentinel = 0x1122334455667788ULL;
@@ -3370,10 +3453,11 @@ index 0000000..d220ca3
 +      };
 +      uint8_t kgrp[64];
 +      memset(kgrp, 0, sizeof(kgrp));
-+      /* Enable CSF Tiler OOM Incremental Rendering on v11-v13 by default
-+       * unless PANVK_KBASE_TILER_IR=0 is explicitly requested. */
++      /* Enable CSF Tiler OOM Incremental Rendering on v11-v13 by default;
++       * default OFF on v14 (Mali-G1-Ultra) to prevent first-submit hangs. */
++      uint32_t csf_arch = (uint32_t)((kdev->base.props.gpu_id >> 28) & 0xf);
 +      const char *ir = getenv("PANVK_KBASE_TILER_IR");
-+      bool enable_ir = !(ir && strcmp(ir, "0") == 0);
++      bool enable_ir = ir ? (strcmp(ir, "0") != 0) : (csf_arch < 14);
 +      if (enable_ir) {
 +         uint32_t ir_flag = 1u; /* BASE_CSF_TILER_OOM_IR */
 +         memcpy(kgrp + 40, &ir_flag, sizeof(ir_flag));
