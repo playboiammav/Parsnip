@@ -12,10 +12,10 @@
 </p>
 
 > [!IMPORTANT]
-> **Parsnip v5.0 (`r7`)** is a standalone, zero-root, Multi-SoC, OOM-proof, open-source **Mesa 27 PanVK Vulkan 1.4.370** driver that runs directly on stock Android `/dev/mali0` (`mali_kbase` v11.0) kernels — featuring **Runtime `base_jd_atom` Auto-Probe (`mtk72`/`arm72`/`arm64`)**, **Dynamic Phone-RAM-Scaled GPU Heap (`5.61 GiB` on 8 GB RAM)**, **D3D12 (`vkd3d-proton`) Core Readiness**, **Command Pool Auto-Trim (`+0 KiB` VmRSS)**, **Smart Native BC1–BC3 + GPU BC1–BC7**, **`/sdcard/Download/parsnip_env.txt` auto-config**, and **zero Termux runtime dependencies**.
+> **Parsnip v6.0 (`r8`) — Universal Multi-SoC Edition** is a standalone, zero-root, OOM-proof, open-source **Mesa 27 PanVK Vulkan 1.4.370** driver for stock Android `/dev/mali0` (`mali_kbase` v11.x) kernels — supporting **MediaTek Helio/Dimensity**, **Samsung Exynos**, **Google Tensor G1**, **Kirin**, and **Unisoc** Bifrost (`v6/v7`) & Valhall JM (`v9`: **G57, G68, G77, G78**) devices with **Adaptive `EXEC_VA`**, **Imported `dma-buf` Cache Sync**, **CSF Kernel Diagnostics**, **Dynamic RAM Heap**, and **Built-In GPU BC1–BC7**.
 
 > [!TIP]
-> **Quick Install:** Download [`Parsnip_Universal_r7.zip`](release/Parsnip_Universal_r7.zip) (Winlator / Dolphin / Switch / PPSSPP) or [`Parsnip_Universal_r7_ARMSX2.zip`](release/Parsnip_Universal_r7_ARMSX2.zip) (ARMSX2) from the [v5.0-r7 Release](https://github.com/playboiammav/Parsnip/releases/tag/v5.0-r7). No root, no kernel patches, and no separate Vulkan layer required.
+> **Quick Install:** Download [`Parsnip_Universal_r8.zip`](release/Parsnip_Universal_r8.zip) (Winlator / GameNative / Eden / Dolphin / PPSSPP) or [`Parsnip_Universal_r8_ARMSX2.zip`](release/Parsnip_Universal_r8_ARMSX2.zip) (`libvulkan_freedreno.so` for ARMSX2) from the [v6.0-r8 Release](https://github.com/playboiammav/Parsnip/releases/tag/v6.0-r8). No root, no kernel patches, and no separate Vulkan layer required.
 
 ---
 
@@ -57,11 +57,12 @@ For byte-level IOCTL tables, Valhall descriptor layouts, and patch breakdown, se
 
 Parsnip targets Android devices running stock **`mali_kbase` v11.x (Job Manager)** with `/dev/mali0` accessible (`0666`):
 
-| Architecture | Generation | Target GPUs | Mesa Arch | Status |
-| :--- | :--- | :--- | :---: | :---: |
-| **Valhall Gen 1 (JM)** | `v9` | **Mali-G57**, Mali-G68, Mali-G77, Mali-G78 | `v9` | **Silicon-Verified (Mali-G57 MC2 / MT6789)** |
-| **Bifrost Gen 2/3 (JM)** | `v7` | Mali-G52, Mali-G76 | `v7` | Compiled & bundled in Universal binary |
-| **Bifrost Gen 1 (JM)** | `v6` | Mali-G72, Mali-G51, Mali-G31 | `v6` | Compiled & bundled in Universal binary |
+| Architecture | Mesa Arch | Supported Mali GPUs | Target Android SoCs | Status |
+| :--- | :---: | :--- | :--- | :---: |
+| **Valhall Gen 1 (JM)** | `v9` | **Mali-G57, G68, G77, G78, G78AE** | MediaTek Helio G99 / Dimensity 700–1200 / 7050 • Samsung Exynos 990 / 1080 / 1280 / 1330 / 1380 / 2100 • **Google Tensor G1** • **Kirin 9000** • Unisoc T760/T820 | **Silicon-Verified (`G57 MC2 / MT6789`)** |
+| **Bifrost Gen 2/3 (JM)** | `v7` | **Mali-G52, G76, G51, G31** | MediaTek Helio G70/G80/G85/G88/G90T/G95 • Exynos 9820/9825 • Kirin 980/990 • Unisoc T606/T612/T616 | Bundled in Universal binary |
+| **Bifrost Gen 1 (JM)** | `v6` | **Mali-G72, G71** | Samsung Exynos 9611 / 9810 • MediaTek Helio P60/P70 • Kirin 970 | Bundled in Universal binary |
+| **Valhall Gen 2+ / 5th Gen (CSF)** | `v10–v14` | Mali-G610 / G710 / G715 / Immortalis | Dimensity 7200–9500 • Google Tensor G2–G4 | Detected cleanly (`CSF kbase` log); planned for **`r9`** |
 
 ---
 
@@ -116,8 +117,8 @@ All tests executed **unprivileged** (`uid=10358`, `env -i PATH=/system/bin:/vend
 
 | Package | Target Emulators / Environments | Format |
 | :--- | :--- | :--- |
-| **[`Parsnip_Universal_r7.zip`](release/Parsnip_Universal_r7.zip)** | **Winlator, GameNative, Eden, Dolphin, PPSSPP, Switch emulators** | Adrenotools (`vulkan.panvk_kbase.so`) |
-| **[`Parsnip_Universal_r7_ARMSX2.zip`](release/Parsnip_Universal_r7_ARMSX2.zip)** | **ARMSX2** | Adrenotools (`vulkan.adreno.so`) |
+| **[`Parsnip_Universal_r8.zip`](release/Parsnip_Universal_r8.zip)** | **Winlator, GameNative, Eden, Dolphin, PPSSPP, Switch emulators** | Adrenotools (`vulkan.panvk_kbase.so`) |
+| **[`Parsnip_Universal_r8_ARMSX2.zip`](release/Parsnip_Universal_r8_ARMSX2.zip)** | **ARMSX2** | Adrenotools (`libvulkan_freedreno.so`) |
 | **[`parsnip_icd.json`](release/parsnip_icd.json)** | **Termux / Linux Vulkan Loader** (`VK_ICD_FILENAMES`) | Khronos ICD JSON |
 | **[`libVkLayer_mali_compat.so`](release/libVkLayer_mali_compat.so)** | **Stock Arm `libGLES_mali.so` users** (standalone BC1–BC7 layer) | Vulkan Explicit Layer |
 
@@ -158,7 +159,7 @@ If you want GPU BC1–BC7 decompression + `VK_EXT_multi_draw` on top of the stoc
 ```bash
 # 1. Clone Mesa 27.0.0-devel and apply the unified Parsnip r5 patch
 git clone --depth 1 https://gitlab.freedesktop.org/mesa/mesa.git
-cd mesa && git apply ../patches/mesa_panvk_kbase_universal_r7.patch
+cd mesa && git apply ../patches/mesa_panvk_kbase_universal_r8.patch
 
 # 2. Build universal v6/v7/v9 Android HAL + link standalone zero-dep binary
 bash ../patches/build_panvk_android.sh

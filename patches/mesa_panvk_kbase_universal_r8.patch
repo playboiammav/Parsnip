@@ -165,6 +165,27 @@ index 0c18596..fc11f2b 100644
 +      *base_instance_sysval = first_instance;
 +}
  #endif
+diff --git a/src/panfrost/model/pan_model.c b/src/panfrost/model/pan_model.c
+index f59c422..1937489 100644
+--- a/src/panfrost/model/pan_model.c
++++ b/src/panfrost/model/pan_model.c
+@@ -86,10 +86,16 @@ const struct pan_model pan_model_list[] = {
+    BIFROST_MODEL(PAN_PROD_ID(7, 2, 2),    "G52",    "G52", MODEL_ANISO(ALL),  MODEL_TB_SIZES(16384,  8192), MODEL_RATES(2, 2, 24)),
+    BIFROST_MODEL(PAN_PROD_ID(7, 4, 2),    "G52 r1", "G52", MODEL_ANISO(ALL),  MODEL_TB_SIZES( 8192,  8192), MODEL_RATES(2, 2, 24)),
+ 
++   VALHALL_MODEL(PAN_PROD_ID(9, 0, 0), 0, "G77",    "G77", MODEL_ANISO(ALL),  MODEL_TB_SIZES(16384,  8192),
++                                              MODEL_RATES_X(2, 4, 8,  32,  32, 8)),
+    VALHALL_MODEL(PAN_PROD_ID(9, 0, 1), 0, "G57",    "G77", MODEL_ANISO(ALL),  MODEL_TB_SIZES(16384,  8192),
+                                               MODEL_RATES_X(2, 4, 8,  32,  32, 8)),
+    VALHALL_MODEL(PAN_PROD_ID(9, 0, 3), 0, "G57",    "G77", MODEL_ANISO(ALL),  MODEL_TB_SIZES(16384,  8192),
+                                               MODEL_RATES_X(2, 4, 8,  32,  32, 8)),
++   VALHALL_MODEL(PAN_PROD_ID(9, 2, 1), 0, "G78",    "G78", MODEL_ANISO(ALL),  MODEL_TB_SIZES(16384,  8192),
++                                              MODEL_RATES_X(2, 4, 8,  32,  32, 8)),
++   VALHALL_MODEL(PAN_PROD_ID(9, 2, 2), 0, "G78AE",  "G78", MODEL_ANISO(ALL),  MODEL_TB_SIZES(16384,  8192),
++                                              MODEL_RATES_X(2, 4, 8,  32,  32, 8)),
+    VALHALL_MODEL(PAN_PROD_ID(9, 2, 4), 0, "G68",    "G78", MODEL_ANISO(ALL),  MODEL_TB_SIZES(16384,  8192),
+                                               MODEL_RATES_X(2, 4, 8,  32,  32, 8)),
+    VALHALL_MODEL(PAN_PROD_ID(10, 8, 2), 0, "G710",   "G710", MODEL_ANISO(ALL),  MODEL_TB_SIZES(32768, 16384),
 diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
 index 634e828..e3b9d5c 100644
 --- a/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
@@ -867,10 +888,10 @@ index 568b7b5..539d8f2 100644
    inc_panvk_per_arch = []
  
 diff --git a/src/panfrost/vulkan/panvk_android.c b/src/panfrost/vulkan/panvk_android.c
-index 362c6f2..de35f06 100644
+index 362c6f2..f379d3a 100644
 --- a/src/panfrost/vulkan/panvk_android.c
 +++ b/src/panfrost/vulkan/panvk_android.c
-@@ -233,21 +233,50 @@ panvk_android_ahb_image_init(struct AHardwareBuffer *ahb,
+@@ -233,21 +233,62 @@ panvk_android_ahb_image_init(struct AHardwareBuffer *ahb,
        vk_android_get_ahb_layout(ahb, &mod_info, layouts, PANVK_MAX_PLANES);
     if (result != VK_SUCCESS)
        return result;
@@ -905,7 +926,7 @@ index 362c6f2..de35f06 100644
 +      int fd = handle->data[i];
 +      if (fd < 0)
 +         continue;
-+      char lp[64], target[64];
++      char lp[64], target[128];
 +      snprintf(lp, sizeof(lp), "/proc/self/fd/%d", fd);
 +      ssize_t n = readlink(lp, target, sizeof(target) - 1);
 +      if (n > 0) {
@@ -915,8 +936,20 @@ index 362c6f2..de35f06 100644
 +      }
 +   }
 +   for (int i = 0; i < handle->numFds; i++) {
-+      if (handle->data[i] >= 0 && lseek(handle->data[i], 0, SEEK_END) > 0)
-+         return handle->data[i];
++      int fd = handle->data[i];
++      if (fd < 0)
++         continue;
++      char lp[64], target[128];
++      snprintf(lp, sizeof(lp), "/proc/self/fd/%d", fd);
++      ssize_t n = readlink(lp, target, sizeof(target) - 1);
++      if (n > 0) {
++         target[n] = '\0';
++         if (strstr(target, "gralloc_extra") || strstr(target, "memfd") ||
++             strstr(target, "ashmem") || strstr(target, "sync_file"))
++            continue;
++      }
++      if (lseek(fd, 0, SEEK_END) > 0)
++         return fd;
 +   }
 +   return handle->data[0];
 +}
@@ -924,7 +957,7 @@ index 362c6f2..de35f06 100644
  static VkResult
  panvk_android_import_ahb_memory(VkDevice device,
                                  const VkMemoryAllocateInfo *pAllocateInfo,
-@@ -258,7 +287,7 @@ panvk_android_import_ahb_memory(VkDevice device,
+@@ -258,7 +299,7 @@ panvk_android_import_ahb_memory(VkDevice device,
     VK_FROM_HANDLE(vk_device, dev, device);
     const native_handle_t *handle = AHardwareBuffer_getNativeHandle(ahb);
     assert(handle && handle->numFds > 0);
@@ -1171,7 +1204,7 @@ index 0e7a6ce..856b52a 100644
  struct panvk_pool_properties {
     /* BO flags to use in the pool */
 diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
-index 9c14f7f..4b05b5e 100644
+index 9c14f7f..b884d2e 100644
 --- a/src/panfrost/vulkan/panvk_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_physical_device.c
 @@ -31,6 +31,9 @@
@@ -1238,7 +1271,7 @@ index 9c14f7f..4b05b5e 100644
     _mesa_blake3_update(&blake3_ctx, &device->kmod.dev->props.gpu_id,
                       sizeof(device->kmod.dev->props.gpu_id));
  
-+   static const char parsnip_ver[] = "Parsnip-v5.0-r7";
++   static const char parsnip_ver[] = "Parsnip-v6.0-r8";
 +   _mesa_blake3_update(&blake3_ctx, parsnip_ver, sizeof(parsnip_ver));
 +
     unsigned char blake3[BLAKE3_KEY_LEN];
@@ -1352,7 +1385,7 @@ index b428348..b5aa934 100644
     if (!device->kmod.dev) {
        result = panvk_errorf(instance, VK_ERROR_OUT_OF_HOST_MEMORY,
 diff --git a/src/panfrost/vulkan/panvk_vX_physical_device.c b/src/panfrost/vulkan/panvk_vX_physical_device.c
-index c342e59..412d996 100644
+index c342e59..0aefa94 100644
 --- a/src/panfrost/vulkan/panvk_vX_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_vX_physical_device.c
 @@ -97,7 +97,7 @@ panvk_per_arch(get_physical_device_extensions)(
@@ -1436,7 +1469,7 @@ index c342e59..412d996 100644
     snprintf(properties->driverName, VK_MAX_DRIVER_NAME_SIZE, "panvk");
     snprintf(properties->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
 -            "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
-+            "Mesa " PACKAGE_VERSION " (Parsnip v5.0-r7)");
++            "Mesa " PACKAGE_VERSION " (Parsnip v6.0-r8)");
  
     if (instance->drirc.misc.enable_gs_xfb) {
        properties->maxGeometryShaderInvocations = 32;
@@ -1500,7 +1533,7 @@ index 44fb32d..a726cd2 100644
  
  #ifdef HAS_FREEDRENO
 diff --git a/src/vulkan/runtime/vk_android.c b/src/vulkan/runtime/vk_android.c
-index 11b8564..5ce9ffb 100644
+index 11b8564..528800a 100644
 --- a/src/vulkan/runtime/vk_android.c
 +++ b/src/vulkan/runtime/vk_android.c
 @@ -133,6 +133,10 @@ vk_android_hal_open(const struct hw_module_t *mod, const char *id,
@@ -1514,7 +1547,7 @@ index 11b8564..5ce9ffb 100644
     *dev = &hal_dev->common;
     return 0;
  }
-@@ -208,6 +212,29 @@ vk_gralloc_to_drm_explicit_layout(
+@@ -208,6 +212,41 @@ vk_gralloc_to_drm_explicit_layout(
     return VK_SUCCESS;
  }
  
@@ -1525,7 +1558,7 @@ index 11b8564..5ce9ffb 100644
 +      int fd = handle->data[i];
 +      if (fd < 0)
 +         continue;
-+      char lp[64], target[64];
++      char lp[64], target[128];
 +      snprintf(lp, sizeof(lp), "/proc/self/fd/%d", fd);
 +      ssize_t n = readlink(lp, target, sizeof(target) - 1);
 +      if (n > 0) {
@@ -1535,8 +1568,20 @@ index 11b8564..5ce9ffb 100644
 +      }
 +   }
 +   for (int i = 0; i < handle->numFds; i++) {
-+      if (handle->data[i] >= 0 && lseek(handle->data[i], 0, SEEK_END) > 0)
-+         return handle->data[i];
++      int fd = handle->data[i];
++      if (fd < 0)
++         continue;
++      char lp[64], target[128];
++      snprintf(lp, sizeof(lp), "/proc/self/fd/%d", fd);
++      ssize_t n = readlink(lp, target, sizeof(target) - 1);
++      if (n > 0) {
++         target[n] = '\0';
++         if (strstr(target, "gralloc_extra") || strstr(target, "memfd") ||
++             strstr(target, "ashmem") || strstr(target, "sync_file"))
++            continue;
++      }
++      if (lseek(fd, 0, SEEK_END) > 0)
++         return fd;
 +   }
 +   return handle->data[0];
 +}
@@ -1544,7 +1589,7 @@ index 11b8564..5ce9ffb 100644
  VkResult
  vk_android_import_anb_memory(struct vk_device *device,
                               struct vk_image *image,
-@@ -216,7 +243,7 @@ vk_android_import_anb_memory(struct vk_device *device,
+@@ -216,7 +255,7 @@ vk_android_import_anb_memory(struct vk_device *device,
  {
     assert(anb && anb->handle && anb->handle->numFds > 0);
  
@@ -1553,7 +1598,7 @@ index 11b8564..5ce9ffb 100644
  
     /* Query image memory requirements for size and supported memory types */
     VkMemoryRequirements mem_reqs;
-@@ -617,13 +644,15 @@ vk_common_QueueSignalReleaseImageANDROID(VkQueue _queue,
+@@ -617,13 +656,15 @@ vk_common_QueueSignalReleaseImageANDROID(VkQueue _queue,
     if (result != VK_SUCCESS)
        return result;
  
@@ -1576,7 +1621,7 @@ index 11b8564..5ce9ffb 100644
  }
  
  #if ANDROID_API_LEVEL >= 26
-@@ -1258,13 +1287,14 @@ vk_common_GetAndroidHardwareBufferPropertiesANDROID(
+@@ -1258,13 +1299,14 @@ vk_common_GetAndroidHardwareBufferPropertiesANDROID(
  
     const native_handle_t *handle = AHardwareBuffer_getNativeHandle(buffer);
     assert(handle && handle->numFds > 0);
@@ -1595,10 +1640,10 @@ index 11b8564..5ce9ffb 100644
        return result;
 diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
 new file mode 100644
-index 0000000..ce73b3f
+index 0000000..6e48b4b
 --- /dev/null
 +++ b/src/panfrost/lib/kmod/kbase_kmod.c
-@@ -0,0 +1,1415 @@
+@@ -0,0 +1,1451 @@
 +/*
 + * SPDX-License-Identifier: MIT
 + * Copyright (c) 2026 Ammar Ashraf (playboiammav)
@@ -1634,14 +1679,21 @@ index 0000000..ce73b3f
 +#include "pan_kmod_backend.h"
 +
 +/* Arm mali_kbase v11.0 JM IOCTLs */
-+#define KBASE_IOCTL_VERSION_CHECK 0xc0048000U
-+#define KBASE_IOCTL_SET_FLAGS     0x40048001U
-+#define KBASE_IOCTL_JOB_SUBMIT    0x40108002U
-+#define KBASE_IOCTL_GET_GPUPROPS  0x40108003U
-+#define KBASE_IOCTL_MEM_ALLOC     0xc0208005U
-+#define KBASE_IOCTL_MEM_FREE      0x40088007U
-+#define KBASE_IOCTL_MEM_IMPORT    0xc0188016U
-+#define KBASE_IOCTL_MEM_EXEC_INIT 0x40088026U
++#define KBASE_IOCTL_VERSION_CHECK     0xc0048000U
++#define KBASE_IOCTL_VERSION_CHECK_CSF 0xc0048034U
++#define KBASE_IOCTL_SET_FLAGS         0x40048001U
++#define KBASE_IOCTL_JOB_SUBMIT        0x40108002U
++#define KBASE_IOCTL_GET_GPUPROPS      0x40108003U
++#define KBASE_IOCTL_MEM_ALLOC         0xc0208005U
++#define KBASE_IOCTL_MEM_FREE          0x40088007U
++#define KBASE_IOCTL_MEM_IMPORT        0xc0188016U
++#define KBASE_IOCTL_MEM_EXEC_INIT     0x40088026U
++
++struct parsnip_dma_buf_sync { uint64_t flags; };
++#define PARSNIP_DMA_BUF_SYNC_RW    (3ULL << 0)
++#define PARSNIP_DMA_BUF_SYNC_START (0ULL << 2)
++#define PARSNIP_DMA_BUF_SYNC_END   (1ULL << 2)
++#define PARSNIP_DMA_BUF_IOCTL_SYNC _IOW('b', 0, struct parsnip_dma_buf_sync)
 +
 +#define KBASE_MEM_FLAGS_SAME_VA   0x0000280fULL
 +#define KBASE_MEM_FLAGS_IMPORT    0x0000280fULL
@@ -2279,8 +2331,24 @@ index 0000000..ce73b3f
 +                      const struct pan_kmod_allocator *allocator)
 +{
 +   struct kbase_ioctl_version_check ver = { .major = 11, .minor = 0 };
-+   if (ioctl(fd, (int)KBASE_IOCTL_VERSION_CHECK, &ver) < 0)
++   if (ioctl(fd, (int)KBASE_IOCTL_VERSION_CHECK, &ver) < 0) {
++      struct kbase_ioctl_version_check vcsf = { .major = 1, .minor = 0 };
++      if (ioctl(fd, (int)KBASE_IOCTL_VERSION_CHECK_CSF, &vcsf) == 0) {
++         mesa_loge("Parsnip: Mali CSF kbase v%u.%u detected (v10-v14 GPU) — use Parsnip CSF (r9+)!",
++                   vcsf.major, vcsf.minor);
++         const char *l = getenv("PARSNIP_LOG");
++         if (l && strcmp(l, "1") == 0) {
++            FILE *f = fopen("/sdcard/Download/parsnip_log.txt", "a");
++            if (!f) f = fopen("/data/local/tmp/parsnip_log.txt", "a");
++            if (f) {
++               fprintf(f, "[Parsnip] CSF kbase v%u.%u detected — requires Parsnip CSF build (r9+)\n",
++                       vcsf.major, vcsf.minor);
++               fclose(f);
++            }
++         }
++      }
 +      return NULL;
++   }
 +
 +   struct kbase_ioctl_set_flags sf = { .create_flags = 0 };
 +   if (ioctl(fd, (int)KBASE_IOCTL_SET_FLAGS, &sf) < 0 && errno != EINVAL)
@@ -2288,8 +2356,13 @@ index 0000000..ce73b3f
 +
 +   void *track = mmap(NULL, 4096, PROT_NONE, MAP_SHARED, fd, (off_t)KBASE_TRACKING_OFFSET);
 +
-+   struct kbase_ioctl_mem_exec_init exec_init = { .va_pages = 16384 };
-+   (void)ioctl(fd, (int)KBASE_IOCTL_MEM_EXEC_INIT, &exec_init);
++   /* Adaptive EXEC_VA zone sizing with graceful fallback for strict vendor kernels (Exynos / Android 16) */
++   static const uint64_t exec_va_candidates[] = { 16384, 4096, 2048, 1024 };
++   for (unsigned i = 0; i < ARRAY_SIZE(exec_va_candidates); ++i) {
++      struct kbase_ioctl_mem_exec_init exec_init = { .va_pages = exec_va_candidates[i] };
++      if (ioctl(fd, (int)KBASE_IOCTL_MEM_EXEC_INIT, &exec_init) == 0)
++         break;
++   }
 +
 +   struct kbase_kmod_dev *kdev = pan_kmod_alloc(allocator, sizeof(*kdev));
 +   if (!kdev) {
@@ -2483,6 +2556,14 @@ index 0000000..ce73b3f
 +                fd, errno);
 +      pan_kmod_dev_free(dev, kbo);
 +      return NULL;
++   }
++
++   /* Flush CPU caches on imported dma-buf to prevent 32-bit DXVK horizontal dash artifacts */
++   {
++      struct parsnip_dma_buf_sync s = { .flags = PARSNIP_DMA_BUF_SYNC_START | PARSNIP_DMA_BUF_SYNC_RW };
++      (void)ioctl(fd, (int)PARSNIP_DMA_BUF_IOCTL_SYNC, &s);
++      s.flags = PARSNIP_DMA_BUF_SYNC_END | PARSNIP_DMA_BUF_SYNC_RW;
++      (void)ioctl(fd, (int)PARSNIP_DMA_BUF_IOCTL_SYNC, &s);
 +   }
 +
 +   uint64_t size = mi.out.va_pages << 12;

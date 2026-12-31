@@ -91,3 +91,13 @@ Furthermore, `pan_kmod_kbase_ioctl` dispatches DRM syncobj ioctls by `_IOC_NR(op
 - **Placed-Memory Safe Guard (`kbase_kmod.c`):** `kbase_kmod_bo_mmap` safely handles `MAP_FIXED` requests for `VK_EXT_map_memory_placed` without crashing on address mismatches.
 - **Dynamic Phone-RAM-Scaled GPU Heap (`panvk_physical_device.c`):** Uses `sysinfo()` total RAM × `PARSNIP_HEAP_PERCENT` (default `0.75`, clamped `[0.30, 0.90]`) — reporting `5.61 GiB` on 8 GB phones (`3.74 GiB` at `0.50`).
 - **Auto-Config & Diagnostic Logger (`panvk_bcn_builtin.c`):** Loads `/sdcard/Download/parsnip_env.txt` (fallback `/data/local/tmp/parsnip_env.txt`) early in `vk_android_hal_open` with `setenv(..., 0)` so explicit emulator env vars take precedence, and writes clean session diagnostics when `PARSNIP_LOG=1`.
+
+---
+
+## v6.0 (`r8`) Multi-SoC Edition Additions
+
+- **Complete Valhall `v9` GPU Model Table (`pan_model.c`):** Added missing `Mali-G77` (`9, 0, 0`), `Mali-G78` (`9, 2, 1`), and `Mali-G78AE` (`9, 2, 2`) entries alongside `G57`, `G68`, and all Bifrost `v6/v7` models (`G31`, `G51`, `G52`, `G71`, `G72`, `G76`).
+- **Adaptive `EXEC_VA` Zone & CSF Kernel Detection (`kbase_kmod.c`):** Probes `KBASE_IOCTL_MEM_EXEC_INIT` with graceful fallback (`16384 -> 4096 -> 2048 -> 1024` pages) for strict Samsung Exynos / Android 16 kernels, and probes `KBASE_IOCTL_VERSION_CHECK_CSF` (`0xc0048034`) to emit a clear diagnostic on `v10–v14` CSF devices instead of failing silently.
+- **Imported `dma-buf` Cache Sync (`kbase_kmod.c`):** Issues `DMA_BUF_IOCTL_SYNC` (`START|RW` + `END|RW`) on imported `dma-buf` fds to prevent 32-bit DXVK horizontal dash cache artifacts.
+- **Cross-SoC Gralloc `pick_dmabuf_fd()` (`vk_android.c` / `panvk_android.c`):** Explicitly skips `gralloc_extra`, `memfd`, `ashmem`, and `sync_file` fds during fallback scanning across Exynos, Tensor, Kirin, Unisoc, and MediaTek ROMs.
+- **ARMSX2 Convention Packaging:** Ships `Parsnip_Universal_r8_ARMSX2.zip` with `libvulkan_freedreno.so` at root and matching `meta.json`.
