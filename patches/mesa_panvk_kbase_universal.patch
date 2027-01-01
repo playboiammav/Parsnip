@@ -1,3 +1,44 @@
+diff --git a/src/panfrost/compiler/pan_nir_lower_vs_outputs.c b/src/panfrost/compiler/pan_nir_lower_vs_outputs.c
+index e7bf3ab..da6339f 100644
+--- a/src/panfrost/compiler/pan_nir_lower_vs_outputs.c
++++ b/src/panfrost/compiler/pan_nir_lower_vs_outputs.c
+@@ -70,6 +70,13 @@ build_attr_buf_write(struct nir_builder *b, nir_def *data, uint32_t idx,
+       view_stride = ctx->has_extended_fifo ? 8 : 4;
+    }
+ 
++   /* Valhall v9 (JM MALLOC_VERTEX_JOB) uses a 16-byte basic position FIFO and
++    * does not support shaderOutputLayer; writing PAN_VARYING_SECTION_ATTRIBS
++    * at index_offset + 4 would overwrite the next vertex's gl_Position. */
++   if (ctx->arch == 9 && slot->section == PAN_VARYING_SECTION_ATTRIBS &&
++       slot->location == VARYING_SLOT_LAYER)
++      return;
++
+    uint32_t index_offset = view_index * view_stride;
+    if (slot->section == PAN_VARYING_SECTION_ATTRIBS)
+       index_offset += 4;
+@@ -291,8 +298,11 @@ pan_nir_lower_vs_outputs(nir_shader *shader, unsigned arch,
+    if (!progress)
+       return false;
+ 
+-   /* Should we use extended FIFO? */
+-   if (ctx.arch >= 9) {
++   /* Should we use extended FIFO?
++    * Valhall v10+ (CSF) supports Position FIFO Format = Extended (32B header).
++    * Valhall v9 (JM MALLOC_VERTEX_JOB) does not have Position FIFO Format and
++    * uses the 16B basic position packet; do not emit extended-FIFO offsets on v9. */
++   if (ctx.arch >= 10) {
+       assert(needs_extended_fifo);
+       const uint64_t outputs = shader->info.outputs_written;
+       ctx.has_extended_fifo =
+@@ -302,6 +312,8 @@ pan_nir_lower_vs_outputs(nir_shader *shader, unsigned arch,
+        */
+       *needs_extended_fifo =
+          valhal_writes_extended_fifo(outputs, true, ctx.uses_per_view_outputs);
++   } else if (ctx.arch == 9 && needs_extended_fifo) {
++      *needs_extended_fifo = false;
+    }
+ 
+    nir_builder builder = nir_builder_at(nir_after_impl(impl));
 diff --git a/src/panfrost/lib/kmod/meson.build b/src/panfrost/lib/kmod/meson.build
 index 20ee6db..2b830ed 100644
 --- a/src/panfrost/lib/kmod/meson.build
@@ -246,7 +287,7 @@ index 0c18596..fc11f2b 100644
 +}
  #endif
 diff --git a/src/panfrost/model/pan_model.c b/src/panfrost/model/pan_model.c
-index f59c422..445d19f 100644
+index f59c422..4beeb20 100644
 --- a/src/panfrost/model/pan_model.c
 +++ b/src/panfrost/model/pan_model.c
 @@ -86,10 +86,16 @@ const struct pan_model pan_model_list[] = {
@@ -266,14 +307,17 @@ index f59c422..445d19f 100644
     VALHALL_MODEL(PAN_PROD_ID(9, 2, 4), 0, "G68",    "G78", MODEL_ANISO(ALL),  MODEL_TB_SIZES(16384,  8192),
                                                MODEL_RATES_X(2, 4, 8,  32,  32, 8)),
     VALHALL_MODEL(PAN_PROD_ID(10, 8, 2), 0, "G710",   "G710", MODEL_ANISO(ALL),  MODEL_TB_SIZES(32768, 16384),
-@@ -179,5 +185,17 @@ pan_get_model(uint64_t gpu_id, uint32_t gpu_variant,
+@@ -179,5 +185,20 @@ pan_get_model(uint64_t gpu_id, uint32_t gpu_variant,
           return &pan_model_list[i];
     }
  
-+   /* Safe Generic Architecture Fallback (Parsnip v8.0):
-+    * Never return NULL for an unlisted Mali v6-v14 gpu_id (e.g. G78 0x9202 or
-+    * OEM-custom product IDs); fall back to the first matching arch_major row. */
++   /* Safe Generic Architecture Fallback (Parsnip v8.0 / alpha.4):
++    * Never return NULL for an unlisted Mali v6-v14+ gpu_id (e.g. G78 0x9202,
++    * newer Mali-G1-Ultra revisions, or OEM-custom product IDs); fall back to
++    * the first matching arch_major row (clamping >14 to 14). */
 +   unsigned arch = pan_arch(gpu_id);
++   if (arch > 14)
++      arch = 14;
 +   if (arch >= 6 && arch <= 14) {
 +      for (unsigned i = 0; i < ARRAY_SIZE(pan_model_list); ++i) {
 +         if (pan_arch((uint64_t)pan_model_list[i].gpu_prod_id << 16) == arch &&
@@ -393,7 +437,7 @@ index 634e828..e3b9d5c 100644
     unsigned indirect_dep = 0;
     if (indirect) {
 diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
-index 0d2dcc9..689d8a5 100644
+index 0d2dcc9..06a104c 100644
 --- a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
 +++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
 @@ -41,6 +41,8 @@
@@ -414,7 +458,7 @@ index 0d2dcc9..689d8a5 100644
  
     if (fs_info != NULL) {
        panvk_per_arch(blend_emit_descs)(cmdbuf, bds);
-@@ -1861,6 +1863,549 @@ panvk_per_arch(CmdDrawIndexedIndirect)(VkCommandBuffer commandBuffer,
+@@ -1861,6 +1863,561 @@ panvk_per_arch(CmdDrawIndexedIndirect)(VkCommandBuffer commandBuffer,
     panvk_cmd_draw_indirect(cmdbuf, &draw);
  }
  
@@ -422,7 +466,8 @@ index 0d2dcc9..689d8a5 100644
 +
 +static void
 +v9_emit_vs_attrib(struct panvk_cmd_buffer *cmdbuf, unsigned attrib_idx,
-+                  uint32_t vb_desc_offset, struct mali_attribute_packed *desc)
++                  uint32_t vb_desc_offset, uint32_t base_instance,
++                  struct mali_attribute_packed *desc)
 +{
 +   const struct vk_dynamic_graphics_state *dyns =
 +      &cmdbuf->vk.dynamic_graphics_state;
@@ -438,6 +483,8 @@ index 0d2dcc9..689d8a5 100644
 +
 +   pan_pack(desc, ATTRIBUTE, cfg) {
 +      cfg.offset = attrib_info->offset;
++      if (per_instance)
++         cfg.offset += base_instance * stride;
 +      cfg.format = GENX(pan_format_from_pipe_format)(f)->hw;
 +      cfg.table = 0;
 +      cfg.buffer_index = buf_idx;
@@ -470,6 +517,7 @@ index 0d2dcc9..689d8a5 100644
 +v9_prepare_vs_driver_set(struct panvk_cmd_buffer *cmdbuf,
 +                         const struct panvk_descriptor_state *desc_state,
 +                         const struct panvk_shader_desc_info *desc_info,
++                         uint32_t base_instance,
 +                         struct panvk_shader_desc_state *shader_desc_state)
 +{
 +   const struct vk_dynamic_graphics_state *dyns =
@@ -492,7 +540,7 @@ index 0d2dcc9..689d8a5 100644
 +   struct panvk_opaque_desc *descs = driver_set.cpu;
 +   for (uint32_t i = 0; i < MAX_VS_ATTRIBS; i++) {
 +      if (vi && (vi->attributes_valid & BITFIELD_BIT(i))) {
-+         v9_emit_vs_attrib(cmdbuf, i, vb_offset,
++         v9_emit_vs_attrib(cmdbuf, i, vb_offset, base_instance,
 +                           (struct mali_attribute_packed *)(&descs[i]));
 +      } else {
 +         pan_cast_and_pack(&descs[i], ATTRIBUTE, cfg) {
@@ -620,7 +668,8 @@ index 0d2dcc9..689d8a5 100644
 +   gfx->desc_state.push_set.consumed = true;
 +
 +   result = v9_prepare_vs_driver_set(cmdbuf, &gfx->desc_state,
-+                                     &vs_shader->desc_info, &gfx->vs.desc);
++                                     &vs_shader->desc_info, firstInstance,
++                                     &gfx->vs.desc);
 +   if (result != VK_SUCCESS)
 +      return;
 +   result = panvk_per_arch(cmd_prepare_shader_res_table)(
@@ -751,6 +800,8 @@ index 0d2dcc9..689d8a5 100644
 +   bool writes_layer = (vs->info.outputs_written & VARYING_BIT_LAYER) != 0;
 +   bool writes_prim_id = (vs->info.outputs_written & VARYING_BIT_PRIMITIVE_ID) != 0;
 +   bool fs_reads_prim_id = fs ? fs->info.fs.reads_primitive_id : false;
++   bool extended_fifo = writes_point_size || vs->info.vs.needs_extended_fifo;
++   unsigned pos_size = extended_fifo ? 32 : 16;
 +
 +   pan_section_pack(job.cpu, MALLOC_VERTEX_JOB, PRIMITIVE, cfg) {
 +      cfg.draw_mode = draw_mode;
@@ -758,7 +809,7 @@ index 0d2dcc9..689d8a5 100644
 +      cfg.index_type = idx_type;
 +      cfg.base_vertex_offset = indexed ? vertexOffset : (int64_t)firstVertexOrIndex;
 +      cfg.secondary_shader = has_var;
-+      cfg.layer_index_enable = writes_layer;
++      cfg.layer_index_enable = false;
 +      cfg.point_size_array_format = writes_point_size
 +         ? MALI_POINT_SIZE_ARRAY_FORMAT_FP16
 +         : MALI_POINT_SIZE_ARRAY_FORMAT_NONE;
@@ -775,10 +826,10 @@ index 0d2dcc9..689d8a5 100644
 +   pan_section_pack(job.cpu, MALLOC_VERTEX_JOB, ALLOCATION, cfg) {
 +      if (has_var) {
 +         unsigned sz = vs->info.varyings.formats.generic_size_B;
-+         cfg.vertex_packet_stride = sz + 16;
++         cfg.vertex_packet_stride = sz + pos_size;
 +         cfg.vertex_attribute_stride = sz;
 +      } else {
-+         cfg.vertex_packet_stride = 16;
++         cfg.vertex_packet_stride = pos_size;
 +         cfg.vertex_attribute_stride = 0;
 +      }
 +   }
@@ -815,14 +866,17 @@ index 0d2dcc9..689d8a5 100644
 +      }
 +      cfg.depth_stencil = zsd.gpu;
 +      cfg.flags_1.sample_mask = 0xFFFF;
++      const bool non_polygon = u_reduced_prim(prim) != MESA_PRIM_TRIANGLES;
 +      cfg.flags_0.front_face_ccw =
 +         cmdbuf->vk.dynamic_graphics_state.rs.front_face == VK_FRONT_FACE_COUNTER_CLOCKWISE;
 +      cfg.flags_0.cull_front_face =
++         !non_polygon &&
 +         (cmdbuf->vk.dynamic_graphics_state.rs.cull_mode & VK_CULL_MODE_FRONT_BIT) != 0;
 +      cfg.flags_0.cull_back_face =
++         !non_polygon &&
 +         (cmdbuf->vk.dynamic_graphics_state.rs.cull_mode & VK_CULL_MODE_BACK_BIT) != 0;
 +      cfg.flags_0.multisample_enable = fb->sample_count > 1;
-+      cfg.flags_0.clean_fragment_write = true;
++      cfg.flags_0.clean_fragment_write = false;
 +      cfg.flags_0.pixel_kill_operation = MALI_PIXEL_KILL_FORCE_EARLY;
 +      cfg.flags_0.zs_update_operation = MALI_PIXEL_KILL_FORCE_EARLY;
 +      cfg.flags_0.allow_forward_pixel_to_kill = true;
@@ -906,6 +960,8 @@ index 0d2dcc9..689d8a5 100644
 +      }
 +      batch->vtc_jc.tiler_dep = job_idx;
 +   }
++
++   clear_dirty_after_draw(cmdbuf);
 +}
 +
 +VKAPI_ATTR void VKAPI_CALL
@@ -1501,7 +1557,7 @@ index 0e7a6ce..856b52a 100644
  struct panvk_pool_properties {
     /* BO flags to use in the pool */
 diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
-index 9c14f7f..b4b15da 100644
+index 9c14f7f..2578827 100644
 --- a/src/panfrost/vulkan/panvk_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_physical_device.c
 @@ -31,6 +31,9 @@
@@ -1565,7 +1621,7 @@ index 9c14f7f..b4b15da 100644
     _mesa_blake3_update(&blake3_ctx, &device->kmod.dev->props.gpu_id,
                       sizeof(device->kmod.dev->props.gpu_id));
  
-+   static const char parsnip_ver[] = "Parsnip-v0.1.0-alpha.3";
++   static const char parsnip_ver[] = "Parsnip-v0.1.0-alpha.4";
 +   _mesa_blake3_update(&blake3_ctx, parsnip_ver, sizeof(parsnip_ver));
 +
     unsigned char blake3[BLAKE3_KEY_LEN];
@@ -1927,7 +1983,7 @@ index b428348..b5aa934 100644
     if (!device->kmod.dev) {
        result = panvk_errorf(instance, VK_ERROR_OUT_OF_HOST_MEMORY,
 diff --git a/src/panfrost/vulkan/panvk_vX_physical_device.c b/src/panfrost/vulkan/panvk_vX_physical_device.c
-index c342e59..d93dfd7 100644
+index c342e59..1880b14 100644
 --- a/src/panfrost/vulkan/panvk_vX_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_vX_physical_device.c
 @@ -50,7 +50,10 @@ panvk_per_arch(get_physical_device_extensions)(
@@ -2068,7 +2124,7 @@ index c342e59..d93dfd7 100644
     snprintf(properties->driverName, VK_MAX_DRIVER_NAME_SIZE, "panvk");
     snprintf(properties->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
 -            "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
-+            "Mesa " PACKAGE_VERSION " (Parsnip v0.1.0-alpha.3)");
++            "Mesa " PACKAGE_VERSION " (Parsnip v0.1.0-alpha.4)");
  
     if (instance->drirc.misc.enable_gs_xfb) {
        properties->maxGeometryShaderInvocations = 32;

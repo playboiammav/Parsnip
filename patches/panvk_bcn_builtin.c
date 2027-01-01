@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
+#include <ucontext.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -284,6 +285,12 @@ typedef struct {
     PFN_vkGetBufferMemoryRequirements get_buf_mem_reqs;
     PFN_vkAllocateMemory alloc_mem;
     PFN_vkFreeMemory free_mem;
+    PFN_vkMapMemory map_mem;
+    PFN_vkFlushMappedMemoryRanges flush_mem;
+    PFN_vkCreateGraphicsPipelines create_gfx_pipelines;
+    PFN_vkUpdateDescriptorSets update_dsets_orig;
+    PFN_vkQueueSubmit queue_submit;
+    PFN_vkQueuePresentKHR queue_present;
     PFN_vkBindBufferMemory bind_buf_mem;
 
     bool bcn_shared_init;
@@ -804,6 +811,7 @@ static bool find_tracked_color(void *dev_key, VkImage img, VkFormat *out_fmt) {
 
 static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateImage(
     VkDevice device, const VkImageCreateInfo* ci, const VkAllocationCallbacks* alloc, VkImage* img) {
+    g_crash_stage = "CreateImage";
     DeviceData dev;
     if (!get_dev(device, &dev) || !dev.create_image) return VK_ERROR_INITIALIZATION_FAILED;
     BCnFormatInfo info;
@@ -824,9 +832,11 @@ static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateImage(
         if (res == VK_SUCCESS && img && *img) track_image(device, *img, ci->format, &info);
         return res;
     }
+    const char *cb_env = getenv("PARSNIP_COMPUTE_BLIT");
+    bool force_cblit = (cb_env && strcmp(cb_env, "1") == 0);
     VkFormat storage_fmt = VK_FORMAT_UNDEFINED;
     bool needs_mutable = false;
-    if (ci && is_blit_rgba_format(ci->format, &storage_fmt, &needs_mutable) &&
+    if (force_cblit && ci && is_blit_rgba_format(ci->format, &storage_fmt, &needs_mutable) &&
         ci->imageType == VK_IMAGE_TYPE_2D && ci->samples == VK_SAMPLE_COUNT_1_BIT &&
         (ci->usage & (VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT))) {
         VkImageCreateInfo mod = *ci;
@@ -1404,6 +1414,7 @@ static VKAPI_ATTR void VKAPI_CALL bcn_CmdBlitImage(
     VkCommandBuffer cmd, VkImage srcImage, VkImageLayout srcLayout,
     VkImage dstImage, VkImageLayout dstLayout, uint32_t regionCount,
     const VkImageBlit* pRegions, VkFilter filter) {
+    g_crash_stage = "CmdBlitImage";
     DeviceData dev;
     if (!get_dev(cmd, &dev)) return;
     TrackedDepthImage sd, dd;
@@ -1565,6 +1576,85 @@ static VKAPI_ATTR void VKAPI_CALL bcn_FreeCommandBuffers(
         dev.free_cmd_bufs(device, commandPool, commandBufferCount, pCommandBuffers);
 }
 
+static VKAPI_ATTR VkResult VKAPI_CALL bcn_AllocateMemory(
+    VkDevice device, const VkMemoryAllocateInfo* ai, const VkAllocationCallbacks* alloc, VkDeviceMemory* mem) {
+    g_crash_stage = "AllocateMemory";
+    DeviceData dev;
+    if (!get_dev(device, &dev) || !dev.alloc_mem) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    return dev.alloc_mem(device, ai, alloc, mem);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL bcn_MapMemory(
+    VkDevice device, VkDeviceMemory mem, VkDeviceSize off, VkDeviceSize sz, VkMemoryMapFlags fl, void** pp) {
+    g_crash_stage = "MapMemory";
+    DeviceData dev;
+    if (!get_dev(device, &dev) || !dev.map_mem) return VK_ERROR_MEMORY_MAP_FAILED;
+    return dev.map_mem(device, mem, off, sz, fl, pp);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL bcn_FlushMappedMemoryRanges(
+    VkDevice device, uint32_t cnt, const VkMappedMemoryRange* ranges) {
+    g_crash_stage = "FlushMappedMemoryRanges";
+    DeviceData dev;
+    if (!get_dev(device, &dev) || !dev.flush_mem) return VK_SUCCESS;
+    return dev.flush_mem(device, cnt, ranges);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateGraphicsPipelines(
+    VkDevice device, VkPipelineCache pc, uint32_t cnt, const VkGraphicsPipelineCreateInfo* cis,
+    const VkAllocationCallbacks* alloc, VkPipeline* pipes) {
+    g_crash_stage = "CreateGraphicsPipelines";
+    DeviceData dev;
+    if (!get_dev(device, &dev) || !dev.create_gfx_pipelines) return VK_ERROR_INITIALIZATION_FAILED;
+    return dev.create_gfx_pipelines(device, pc, cnt, cis, alloc, pipes);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateComputePipelines(
+    VkDevice device, VkPipelineCache pc, uint32_t cnt, const VkComputePipelineCreateInfo* cis,
+    const VkAllocationCallbacks* alloc, VkPipeline* pipes) {
+    g_crash_stage = "CreateComputePipelines";
+    DeviceData dev;
+    if (!get_dev(device, &dev) || !dev.create_compute_pipelines) return VK_ERROR_INITIALIZATION_FAILED;
+    return dev.create_compute_pipelines(device, pc, cnt, cis, alloc, pipes);
+}
+
+static VKAPI_ATTR void VKAPI_CALL bcn_UpdateDescriptorSets(
+    VkDevice device, uint32_t wc, const VkWriteDescriptorSet* ws, uint32_t cc, const VkCopyDescriptorSet* cs) {
+    g_crash_stage = "UpdateDescriptorSets";
+    DeviceData dev;
+    if (get_dev(device, &dev) && dev.update_dsets) dev.update_dsets(device, wc, ws, cc, cs);
+}
+
+static VKAPI_ATTR void VKAPI_CALL bcn_CmdDraw(
+    VkCommandBuffer cmd, uint32_t vc, uint32_t ic, uint32_t fv, uint32_t fi) {
+    g_crash_stage = "CmdDraw";
+    DeviceData dev;
+    if (get_dev(cmd, &dev) && dev.cmd_draw) dev.cmd_draw(cmd, vc, ic, fv, fi);
+}
+
+static VKAPI_ATTR void VKAPI_CALL bcn_CmdDrawIndexed(
+    VkCommandBuffer cmd, uint32_t idx, uint32_t ic, uint32_t fi, int32_t vo, uint32_t finst) {
+    g_crash_stage = "CmdDrawIndexed";
+    DeviceData dev;
+    if (get_dev(cmd, &dev) && dev.cmd_draw_indexed) dev.cmd_draw_indexed(cmd, idx, ic, fi, vo, finst);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL bcn_QueueSubmit(
+    VkQueue queue, uint32_t sc, const VkSubmitInfo* sis, VkFence fence) {
+    g_crash_stage = "QueueSubmit";
+    DeviceData dev;
+    if (!get_dev(queue, &dev) || !dev.queue_submit) return VK_ERROR_DEVICE_LOST;
+    return dev.queue_submit(queue, sc, sis, fence);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL bcn_QueuePresentKHR(
+    VkQueue queue, const VkPresentInfoKHR* pi) {
+    g_crash_stage = "QueuePresentKHR";
+    DeviceData dev;
+    if (!get_dev(queue, &dev) || !dev.queue_present) return VK_ERROR_DEVICE_LOST;
+    return dev.queue_present(queue, pi);
+}
+
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL bcn_GetDeviceProcAddr(VkDevice device, const char* pName) {
     if (!pName) return NULL;
     if (strcmp(pName, "vkGetDeviceProcAddr") == 0) return (PFN_vkVoidFunction)bcn_GetDeviceProcAddr;
@@ -1573,6 +1663,16 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL bcn_GetDeviceProcAddr(VkDevice d
     if (strcmp(pName, "vkCreateSwapchainKHR") == 0) return (PFN_vkVoidFunction)bcn_CreateSwapchainKHR;
     if (strcmp(pName, "vkAllocateCommandBuffers") == 0) return (PFN_vkVoidFunction)bcn_AllocateCommandBuffers;
     if (strcmp(pName, "vkFreeCommandBuffers") == 0) return (PFN_vkVoidFunction)bcn_FreeCommandBuffers;
+    if (strcmp(pName, "vkAllocateMemory") == 0) return (PFN_vkVoidFunction)bcn_AllocateMemory;
+    if (strcmp(pName, "vkMapMemory") == 0) return (PFN_vkVoidFunction)bcn_MapMemory;
+    if (strcmp(pName, "vkFlushMappedMemoryRanges") == 0) return (PFN_vkVoidFunction)bcn_FlushMappedMemoryRanges;
+    if (strcmp(pName, "vkCreateGraphicsPipelines") == 0) return (PFN_vkVoidFunction)bcn_CreateGraphicsPipelines;
+    if (strcmp(pName, "vkCreateComputePipelines") == 0) return (PFN_vkVoidFunction)bcn_CreateComputePipelines;
+    if (strcmp(pName, "vkUpdateDescriptorSets") == 0) return (PFN_vkVoidFunction)bcn_UpdateDescriptorSets;
+    if (strcmp(pName, "vkCmdDraw") == 0) return (PFN_vkVoidFunction)bcn_CmdDraw;
+    if (strcmp(pName, "vkCmdDrawIndexed") == 0) return (PFN_vkVoidFunction)bcn_CmdDrawIndexed;
+    if (strcmp(pName, "vkQueueSubmit") == 0) return (PFN_vkVoidFunction)bcn_QueueSubmit;
+    if (strcmp(pName, "vkQueuePresentKHR") == 0) return (PFN_vkVoidFunction)bcn_QueuePresentKHR;
     if (strcmp(pName, "vkCreateBuffer") == 0) return (PFN_vkVoidFunction)bcn_CreateBuffer;
     if (strcmp(pName, "vkCreateImage") == 0) return (PFN_vkVoidFunction)bcn_CreateImage;
     if (strcmp(pName, "vkDestroyImage") == 0) return (PFN_vkVoidFunction)bcn_DestroyImage;
@@ -1788,6 +1888,11 @@ static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateDevice(
         dev.get_buf_mem_reqs = (PFN_vkGetBufferMemoryRequirements)gdpa(d, "vkGetBufferMemoryRequirements");
         dev.alloc_mem = (PFN_vkAllocateMemory)gdpa(d, "vkAllocateMemory");
         dev.free_mem = (PFN_vkFreeMemory)gdpa(d, "vkFreeMemory");
+        dev.map_mem = (PFN_vkMapMemory)gdpa(d, "vkMapMemory");
+        dev.flush_mem = (PFN_vkFlushMappedMemoryRanges)gdpa(d, "vkFlushMappedMemoryRanges");
+        dev.create_gfx_pipelines = (PFN_vkCreateGraphicsPipelines)gdpa(d, "vkCreateGraphicsPipelines");
+        dev.queue_submit = (PFN_vkQueueSubmit)gdpa(d, "vkQueueSubmit");
+        dev.queue_present = (PFN_vkQueuePresentKHR)gdpa(d, "vkQueuePresentKHR");
         dev.bind_buf_mem = (PFN_vkBindBufferMemory)gdpa(d, "vkBindBufferMemory");
         dev.cmd_copy_img_to_buf = (PFN_vkCmdCopyImageToBuffer)gdpa(d, "vkCmdCopyImageToBuffer");
         dev.cmd_copy_img_to_buf2 = (PFN_vkCmdCopyImageToBuffer2)gdpa(d, "vkCmdCopyImageToBuffer2");
@@ -1994,11 +2099,100 @@ static void parsnip_crash_write_num(int fd, int v) {
     while (i > 0) { char c = buf[--i]; (void)write(fd, &c, 1); }
 }
 
+static void parsnip_crash_write_hex(int fd, uint64_t v) {
+    static const char hex[] = "0123456789abcdef";
+    char buf[20];
+    buf[0] = '0'; buf[1] = 'x';
+    for (int i = 0; i < 16; ++i)
+        buf[2 + i] = hex[(v >> (60 - i * 4)) & 0xf];
+    (void)write(fd, buf, 18);
+}
+
+static uint64_t parsnip_parse_hex_line(const char *s, int *adv) {
+    uint64_t v = 0;
+    int i = 0;
+    while (s[i]) {
+        char c = s[i];
+        uint64_t d;
+        if (c >= '0' && c <= '9') d = (uint64_t)(c - '0');
+        else if (c >= 'a' && c <= 'f') d = (uint64_t)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') d = (uint64_t)(c - 'A' + 10);
+        else break;
+        v = (v << 4) | d;
+        i++;
+    }
+    if (adv) *adv = i;
+    return v;
+}
+
+static void parsnip_crash_write_pc_module(int fd, uint64_t pc) {
+    int mfd = open("/proc/self/maps", O_RDONLY);
+    if (mfd < 0) return;
+    char buf[2048];
+    char line[320];
+    int lpos = 0;
+    bool found = false;
+    for (;;) {
+        ssize_t n = read(mfd, buf, sizeof(buf));
+        if (n <= 0) break;
+        for (ssize_t i = 0; i < n && !found; ++i) {
+            char c = buf[i];
+            if (c == '\n' || lpos >= (int)sizeof(line) - 1) {
+                line[lpos] = '\0';
+                int a1 = 0, a2 = 0, a3 = 0;
+                uint64_t start = parsnip_parse_hex_line(line, &a1);
+                if (a1 > 0 && line[a1] == '-') {
+                    uint64_t end = parsnip_parse_hex_line(line + a1 + 1, &a2);
+                    if (pc >= start && pc < end) {
+                        /* Parse file offset after perms field */
+                        int p = a1 + 1 + a2;
+                        while (line[p] == ' ') p++;
+                        while (line[p] && line[p] != ' ') p++; /* skip perms */
+                        while (line[p] == ' ') p++;
+                        uint64_t file_off = parsnip_parse_hex_line(line + p, &a3);
+                        /* Find path starting at '/' */
+                        const char *path = NULL;
+                        for (int k = p + a3; line[k]; ++k) {
+                            if (line[k] == '/') { path = line + k; break; }
+                        }
+                        parsnip_crash_write_str(fd, "\nModule: ");
+                        parsnip_crash_write_str(fd, path ? path : "<anon>");
+                        parsnip_crash_write_str(fd, " +");
+                        parsnip_crash_write_hex(fd, (pc - start) + file_off);
+                        found = true;
+                    }
+                }
+                lpos = 0;
+            } else {
+                line[lpos++] = c;
+            }
+        }
+        if (found) break;
+    }
+    close(mfd);
+}
+
 static void parsnip_signal_handler(int sig, siginfo_t *info, void *uctx) {
     int fd = open(g_crash_report_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd >= 0) {
-        parsnip_crash_write_str(fd, "\n=== Parsnip v0.1.0-alpha.3 Fatal Signal Marker ===\nCopyright (c) 2027 Ammar Ashraf\nSignal: ");
+        uint64_t fault_addr = info ? (uint64_t)(uintptr_t)info->si_addr : 0;
+        uint64_t pc = 0, lr = 0;
+#if defined(__aarch64__)
+        if (uctx) {
+            const ucontext_t *uc = (const ucontext_t *)uctx;
+            pc = (uint64_t)uc->uc_mcontext.pc;
+            lr = (uint64_t)uc->uc_mcontext.regs[30];
+        }
+#endif
+        parsnip_crash_write_str(fd, "\n=== Parsnip v0.1.0-alpha.4 Fatal Signal Marker ===\nCopyright (c) 2027 Ammar Ashraf\nSignal: ");
         parsnip_crash_write_num(fd, sig);
+        parsnip_crash_write_str(fd, "\nFaultAddr: ");
+        parsnip_crash_write_hex(fd, fault_addr);
+        parsnip_crash_write_str(fd, "\nPC: ");
+        parsnip_crash_write_hex(fd, pc);
+        parsnip_crash_write_str(fd, "\nLR: ");
+        parsnip_crash_write_hex(fd, lr);
+        if (pc) parsnip_crash_write_pc_module(fd, pc);
         parsnip_crash_write_str(fd, "\nStage: ");
         parsnip_crash_write_str(fd, (const char *)g_crash_stage);
         parsnip_crash_write_str(fd, "\nProcess: ");
@@ -2328,7 +2522,7 @@ static void parsnip_log_session(VkPhysicalDevice phys, const InstanceData *inst)
     time_t now = time(NULL);
     const char *layout = pan_kmod_kbase_atom_layout_name ? pan_kmod_kbase_atom_layout_name() : "mtk72";
     fprintf(f,
-            "=== Parsnip v0.1.0-alpha.3 Session (ts=%ld) | Copyright (c) 2027 Ammar Ashraf ===\n"
+            "=== Parsnip v0.1.0-alpha.4 Session (ts=%ld) | Copyright (c) 2027 Ammar Ashraf ===\n"
             "  GPU:         %s (vendor=0x%04x device=0x%04x API=%u.%u.%u)\n"
             "  AtomLayout:  %s\n"
             "  Profile:     %s\n"

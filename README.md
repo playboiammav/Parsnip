@@ -22,10 +22,10 @@ Parsnip is a standalone, open-source Mesa 27 PanVK Vulkan driver for Android ARM
 
 | Target | Package | Setup |
 | :--- | :--- | :--- |
-| **Adrenotools Emulators** (Winlator, Eden, Dolphin, Vita3K, RetroArch) | `Parsnip_Universal_v0.1.0-alpha.1.zip` | Import via the emulator's Custom GPU Driver manager. Set wrapper BCn decompression to **None** (`BCn = none`). |
-| **ARMSX2 / AetherSX2 / NetherSX2** | `Parsnip_Universal_v0.1.0-alpha.1_ARMSX2.zip` | Import via GPU Driver settings. |
-| **Termux / Linux Userspace** (`llama.cpp`, `Zink`, `mpv`, `vulkaninfo`) | `Parsnip_Termux_v0.1.0-alpha.1.tar.gz` | Extract and run `./install_termux.sh`, then invoke via `parsnip-run <cmd>`, `parsnip-run zink <cmd>`, or `parsnip-run probe --dx-report`. |
-| **Magisk / KernelSU (Optional, Root)** | `Parsnip_Magisk_SystemWide_v0.1.0-alpha.1.zip` | Flash in Magisk/KernelSU Manager. Includes a 2-bootloop auto-disable guard. |
+| **Adrenotools Emulators** (Winlator, Eden, Dolphin, Vita3K, RetroArch) | `Parsnip_Universal_v0.1.0-alpha.4.zip` | Import via the emulator's Custom GPU Driver manager. Set wrapper BCn decompression to **None** (`BCn = none`). |
+| **ARMSX2 / AetherSX2 / NetherSX2** | `Parsnip_Universal_v0.1.0-alpha.4_ARMSX2.zip` | Import via GPU Driver settings. |
+| **Termux / Linux Userspace** (`llama.cpp`, `Zink`, `mpv`, `vulkaninfo`) | `Parsnip_Termux_v0.1.0-alpha.4.tar.gz` | Extract and run `./install_termux.sh`, then invoke via `parsnip-run <cmd>`, `parsnip-run zink <cmd>`, or `parsnip-run probe --dx-report`. |
+| **Magisk / KernelSU (Optional, Root)** | `Parsnip_Magisk_SystemWide_v0.1.0-alpha.4.zip` | Flash in Magisk/KernelSU Manager. Includes a 2-bootloop auto-disable guard. |
 | **Standalone Layer (Arm Blob Users)** | `libVkLayer_mali_compat.so` | Optional Vulkan layer adding GPU BC1–BC7 and `VK_EXT_multi_draw` on top of stock `libGLES_mali.so`. |
 
 ---
@@ -56,7 +56,7 @@ Parsnip is a standalone, open-source Mesa 27 PanVK Vulkan driver for Android ARM
 > - Sync and stability hazards: infinite GPU waits freezing UI, `UINT64_MAX` timeline semaphore timeout overflow causing spurious `VK_TIMEOUT`, Kirin 56-byte atom / AFBC scramble / `TS=0` quirks, and 4 GB RAM OOM kills from unbounded command pools and static memory budgets.
 
 > [!TIP]
-> **Implemented Solutions in Parsnip (`v0.1.0-alpha.1`):**
+> **Implemented Solutions in Parsnip (`v0.1.0-alpha.4`):**
 > - **Clean-Room Audited `mali_kbase`, BO Pool & Gralloc4/5 Backend (`kbase_kmod.c`, `vk_android.c`, `panvk_image.c`):** Exact JM/CSF ioctl numbers and struct-size probing (`CS_QUEUE_GROUP_CREATE` `58(112B)->58(40B)->42(32B)`, `CS_TILER_HEAP_INIT` `48(24B)->48(16B)`, `MEM_ALLOC_EX` `59(64B/72B)`, `MEM_SYNC` `15(32B)`, `CS_GET_GLB_IFACE` `51(24B)` — verified through `MT6989 rothko` & ARM DDK `r52p0`), thread-safe `4 KiB–4 MiB` BO recycling pool (`97.7%` hit rate, `7.60×` speedup, VMA-liveness guarded, auto-purge on idle/low-RAM), Gralloc4/5 OEM AFBC & `DRM_FORMAT_MOD_INVALID`/`num_planes==0` linear fallback, multi-SoC JM atom probing (`mtk72`, `arm72`, `arm64`, `kirin56`), guarded `panthor_kmod_*` CSF helpers, `UINT64_MAX` timeout clamping, `PARSNIP_WATCHDOG_MS`, and automatic `parsnip_crash_report.txt` on init failure or fatal signal.
 > - **Dual-Mode 16 KiB-Aligned Binary:** Exports both Android `HMI` HAL and Khronos ICD v7, `PT_LOAD Align=0x4000`, `0` `@LIBC_R` symbols, 8 stock `/system/lib64/` `NEEDED` libs, empty `RPATH`, and immutable `.note.parsnip` provenance.
 > - **Built-in GPU Compute BC1–BC7 Decoding (`panvk_bcn_builtin.c`):** Mobile Mali GPUs do not include fixed-function hardware BCn decoders; Parsnip decodes BC1–BC7 blocks in-driver via GPU compute shaders into uncompressed backing formats (`R8`/`R8G8` for `BC4`/`BC5` saving 75%/50% VRAM, `RGBA8`/etc. for others) rather than transcoding to ASTC/ETC2 or falling back to CPU decoding. Includes Vulkan 1.3 `*2` copy/blit interception, universal `texture2D` blit, padded `bufferRowLength`/`bufferImageHeight`, `1x1`/`2x2`/`3x3` tail-mip bounds checks, `lowmem` `sRGB`-safe 16-bpp backing, depth-only `D32_SFLOAT` blit, `PARSNIP_FP16_CLAMP`, `PARSNIP_MSAA2X_FALLBACK`, and persistent disk `VkPipelineCache`.
@@ -149,7 +149,7 @@ All 24 unprivileged real-silicon suites on Mali-G57 MC2 (`mt6789`, `env -i PATH=
 > [!WARNING]
 > - **CSF (`v10–v14`) is experimental:** While init and shader compilation are verified via `libmock_mali0.so`, real-hardware CSF execution on Dimensity 8000–9500 and Tensor G2–G4 has not yet been silicon-verified.
 > - **Unimplemented hardware/upstream features (not faked):** `VK_KHR_draw_indirect_count` is CSF-only (`v10+`); `shaderClipDistance`, `shaderCullDistance`, `tessellationShader`, and `VK_EXT_fragment_shader_interlock` are not supported on `v9` JM.
-> - **Magisk / KernelSU Recovery:** `Parsnip_Magisk_SystemWide_v0.1.0-alpha.1.zip` mounts systemlessly without touching `/vendor` and auto-creates `$MODDIR/disable` if 2 consecutive boots fail to reach `sys.boot_completed=1`. Manual fallback: Magisk/KernelSU Safe Mode or `adb wait-for-device shell rm -rf /data/adb/modules/parsnip_mali_vulkan`.
+> - **Magisk / KernelSU Recovery:** `Parsnip_Magisk_SystemWide_v0.1.0-alpha.4.zip` mounts systemlessly without touching `/vendor` and auto-creates `$MODDIR/disable` if 2 consecutive boots fail to reach `sys.boot_completed=1`. Manual fallback: Magisk/KernelSU Safe Mode or `adb wait-for-device shell rm -rf /data/adb/modules/parsnip_mali_vulkan`.
 
 ---
 

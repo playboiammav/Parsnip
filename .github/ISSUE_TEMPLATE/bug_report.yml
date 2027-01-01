@@ -15,10 +15,10 @@ body:
       label: Parsnip Release & Package
       description: Select the exact release and package you tested.
       options:
-        - v0.1.0-alpha.1 Adrenotools (Pre-release)
-        - v0.1.0-alpha.1 ARMSX2 (Pre-release)
-        - v0.1.0-alpha.1 Termux (Pre-release)
-        - v0.1.0-alpha.1 Magisk System-Wide (Pre-release)
+        - v0.1.0-alpha.4 Adrenotools (Pre-release)
+        - v0.1.0-alpha.4 ARMSX2 (Pre-release)
+        - v0.1.0-alpha.4 Termux (Pre-release)
+        - v0.1.0-alpha.4 Magisk System-Wide (Pre-release)
         - Legacy / Custom Build
     validations:
       required: true

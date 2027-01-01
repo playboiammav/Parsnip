@@ -1,0 +1,6 @@
+id=parsnip_mali_vulkan
+name=Parsnip PanVK Vulkan Driver (Mali)
+version=v0.1.0-alpha.4
+versionCode=4
+author=Ammar Ashraf
+description=Open-source Mesa 27 PanVK Vulkan 1.4 driver for ARM Mali (v6-v14, JM + CSF) on mali_kbase with built-in GPU compute BC1-BC7 decoding and 2-bootloop auto-disable guard.
