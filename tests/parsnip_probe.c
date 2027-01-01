@@ -7,17 +7,25 @@
  *   parsnip-probe [driver.so]            Markdown report (default)
  *   parsnip-probe --json [driver.so]     Machine-readable JSON report
  *   parsnip-probe --dx-report [driver]   Candid DirectX 8/9/10/11/12 readiness matrix
+ *   parsnip-probe --dump-kbase           Direct /dev/mali0 kernel probe (works even if PanVK fails)
  *   parsnip-probe --verify [driver.so]   Verify immutable ELF .note.parsnip provenance
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <elf.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/sysinfo.h>
 #include <sys/utsname.h>
+#include <unistd.h>
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#endif
 #include <vulkan/vulkan.h>
 
 static const struct {
@@ -28,7 +36,7 @@ static const struct {
     char desc[160];
 } g_parsnip_probe_provenance __attribute__((section(".note.parsnip"), used, aligned(4))) = {
     8, 160, 0x50415253U, "PARSNIP",
-    "Parsnip Hardware Probe CLI | v14.0-r16 | Copyright (c) 2026-2027 Ammar Ashraf | License: MIT | Official: https://github.com/playboiammav/Parsnip"
+    "Parsnip Hardware Probe CLI | v14.1-r17 | Copyright (c) 2026-2027 Ammar Ashraf | License: MIT | Official: https://github.com/playboiammav/Parsnip"
 };
 
 typedef VkResult (VKAPI_CALL *PFN_vk_icdNegotiateLoaderICDInterfaceVersion)(uint32_t *);
@@ -80,21 +88,119 @@ static int read_parsnip_note(const char *path, char *out, size_t out_sz) {
     return found;
 }
 
+static int run_dump_kbase(void) {
+    struct utsname un;
+    memset(&un, 0, sizeof(un));
+    uname(&un);
+    long psize = sysconf(_SC_PAGESIZE);
+    char model[92] = "unknown", hw[92] = "unknown", plat[92] = "unknown", soc[92] = "unknown", sdk[32] = "unknown";
+#ifdef __ANDROID__
+    __system_property_get("ro.product.model", model);
+    __system_property_get("ro.hardware", hw);
+    __system_property_get("ro.board.platform", plat);
+    __system_property_get("ro.soc.model", soc);
+    __system_property_get("ro.build.version.sdk", sdk);
+#endif
+    printf("```text\n");
+    printf("Parsnip --dump-kbase (v14.1-r17)\n");
+    printf("Device:   %s | hw=%s | plat=%s | soc=%s\n", model, hw, plat, soc);
+    printf("OS/Kern:  Android API %s | Linux %s %s | page=%ld (%ldK)\n", sdk, un.release, un.machine, psize, psize / 1024);
+
+    int fd = open("/dev/mali0", O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+        printf("/dev/mali0: OPEN FAILED errno=%d (%s)\n```\n", errno, strerror(errno));
+        return 1;
+    }
+
+    struct { uint16_t major; uint16_t minor; } vjm = { 11, 0 }, vcsf = { 1, 0 };
+    int r_jm = ioctl(fd, (int)0xc0048000U, &vjm);
+    int e_jm = errno;
+    int r_csf = ioctl(fd, (int)0xc0048034U, &vcsf);
+    int e_csf = errno;
+
+    if (r_jm == 0) printf("JM_VER:   %u.%u (OK)\n", vjm.major, vjm.minor);
+    else printf("JM_VER:   FAIL errno=%d (%s)\n", e_jm, strerror(e_jm));
+    if (r_csf == 0) printf("CSF_VER:  %u.%u (OK)\n", vcsf.major, vcsf.minor);
+    else printf("CSF_VER:  FAIL errno=%d (%s)\n", e_csf, strerror(e_csf));
+
+    uint32_t sf = 0;
+    ioctl(fd, (int)0x40048001U, &sf);
+
+    struct { uint64_t buffer; uint32_t size; uint32_t flags; } gp = { 0, 0, 0 };
+    int sz = ioctl(fd, (int)0x40108003U, &gp);
+    if (sz > 0 && sz < 65536) {
+        uint8_t *buf = calloc(1, (size_t)sz);
+        gp.buffer = (uint64_t)(uintptr_t)buf;
+        gp.size = (uint32_t)sz;
+        if (buf && ioctl(fd, (int)0x40108003U, &gp) >= 0) {
+            uint64_t gpu_id = 0, arch_id = 0, l2 = 0, tiler = 0, shader = 0, memf = 0, coh = 0;
+            size_t off = 0;
+            while (off + 4 <= (size_t)sz) {
+                uint32_t hdr = 0;
+                memcpy(&hdr, buf + off, 4); off += 4;
+                uint32_t pid = hdr >> 2, vsz = 1U << (hdr & 3U);
+                if (off + vsz > (size_t)sz) break;
+                uint64_t val = 0;
+                memcpy(&val, buf + off, vsz); off += vsz;
+                switch (pid) {
+                case 25: shader = val; break;
+                case 29: l2 = val; break;
+                case 31: memf = val; break;
+                case 51: tiler = val; break;
+                case 55: gpu_id = val; break;
+                case 62: coh = val; break;
+                case 97: arch_id = val; break;
+                default: break;
+                }
+            }
+            printf("GPUPROPS: bytes=%d | GPU_ID=0x%016llx | ARCH_ID=0x%016llx\n",
+                   sz, (unsigned long long)gpu_id, (unsigned long long)arch_id);
+            printf("FEATURES: SHADER_PRESENT=0x%llx L2=0x%llx TILER=0x%llx MEM=0x%llx COH=0x%llx\n",
+                   (unsigned long long)shader, (unsigned long long)l2,
+                   (unsigned long long)tiler, (unsigned long long)memf, (unsigned long long)coh);
+        } else {
+            printf("GPUPROPS: READ FAILED errno=%d (%s)\n", errno, strerror(errno));
+        }
+        free(buf);
+    } else {
+        printf("GPUPROPS: SIZE FAILED ret=%d errno=%d (%s)\n", sz, errno, strerror(errno));
+    }
+
+    if (r_csf == 0) {
+        uint8_t glb[48];
+        memset(glb, 0, sizeof(glb));
+        int rg = ioctl(fd, (int)_IOWR(0x80, 0x33, uint8_t[40]), glb);
+        if (rg == 0) {
+            uint32_t gv = 0, gf = 0, gs = 0;
+            memcpy(&gv, glb + 0, 4); memcpy(&gf, glb + 4, 4); memcpy(&gs, glb + 8, 4);
+            printf("CSF_GLB:  ver=0x%x features=0x%x group_num=%u\n", gv, gf, gs);
+        } else {
+            printf("CSF_GLB:  probe errno=%d (%s)\n", errno, strerror(errno));
+        }
+    }
+
+    close(fd);
+    printf("```\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
-    int mode_json = 0, mode_verify = 0, mode_dx = 0;
+    int mode_json = 0, mode_verify = 0, mode_dx = 0, mode_dump_kbase = 0;
     const char *explicit_path = NULL;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--json") == 0) mode_json = 1;
         else if (strcmp(argv[i], "--verify") == 0) mode_verify = 1;
         else if (strcmp(argv[i], "--dx-report") == 0) mode_dx = 1;
+        else if (strcmp(argv[i], "--dump-kbase") == 0) mode_dump_kbase = 1;
         else explicit_path = argv[i];
     }
+    if (mode_dump_kbase) return run_dump_kbase();
 
     const char *candidates[] = {
         explicit_path,
         "./vulkan.panvk_kbase.so",
         "/data/data/com.termux/files/usr/lib/vulkan.panvk_kbase.so",
-        "/data/user/0/com.agy/files/mali_panvk/vulkan.panvk_kbase_r16.stripped.so",
+        "/data/user/0/com.agy/files/mali_panvk/vulkan.panvk_kbase_r17.stripped.so",
     };
     void *lib = NULL;
     const char *loaded_path = NULL;

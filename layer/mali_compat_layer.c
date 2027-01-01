@@ -36,7 +36,7 @@ static const struct {
     char desc[160];
 } g_parsnip_layer_provenance __attribute__((section(".note.parsnip"), used, aligned(4))) = {
     8, 160, 0x50415253U, "PARSNIP",
-    "Parsnip MaliCompat Vulkan Layer | v14.0-r16 | Copyright (c) 2026-2027 Ammar Ashraf | License: MIT | Official: https://github.com/playboiammav/Parsnip"
+    "Parsnip MaliCompat Vulkan Layer | v14.1-r17 | Copyright (c) 2026-2027 Ammar Ashraf | License: MIT | Official: https://github.com/playboiammav/Parsnip"
 };
 #define LOG_FILE_PATH "/data/local/tmp/mali_layer.log"
 

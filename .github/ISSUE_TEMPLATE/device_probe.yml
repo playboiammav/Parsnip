@@ -29,17 +29,17 @@ body:
     attributes:
       label: Overall Result
       options:
-        - Works Great
-        - Partial / Visual Glitches
-        - Fails to Boot / Blackscreen
+        - Works
+        - Glitches
+        - Fails to Init
     validations:
       required: true
 
   - type: textarea
     id: probe_output
     attributes:
-      label: "`parsnip-probe` Output"
-      description: Paste the full output of `parsnip-probe` (and optionally `parsnip-probe --dx-report` or `parsnip-probe --json`).
+      label: "`parsnip-probe` & `--dump-kbase` Output"
+      description: Paste the output of `parsnip-probe --dump-kbase` (always works, even if PanVK fails to initialize) and `parsnip-probe` if it succeeds.
       render: markdown
     validations:
       required: true

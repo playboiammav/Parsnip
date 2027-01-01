@@ -15,10 +15,10 @@ body:
       label: Parsnip Release & Package
       description: Select the exact release and package you tested.
       options:
-        - v14.0-r16 Adrenotools
-        - v14.0-r16 ARMSX2
-        - v14.0-r16 Termux
-        - v14.0-r16 Magisk System-Wide
+        - v14.1-r17 Adrenotools
+        - v14.1-r17 ARMSX2
+        - v14.1-r17 Termux
+        - v14.1-r17 Magisk System-Wide
         - Older / Custom Build
     validations:
       required: true
@@ -65,8 +65,8 @@ body:
   - type: textarea
     id: probe_output
     attributes:
-      label: "`parsnip-probe` Output (Recommended)"
-      description: Run `parsnip-probe` or `parsnip-probe --dx-report` and paste the output here.
+      label: "`parsnip-probe` / `--dump-kbase` Output (Recommended)"
+      description: Run `parsnip-probe`, `parsnip-probe --dx-report`, or `parsnip-probe --dump-kbase` (works even if Vulkan init fails) and paste the output here.
       render: markdown
     validations:
       required: false

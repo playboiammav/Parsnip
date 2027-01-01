@@ -1,27 +1,24 @@
-# Hardware Testing Fund — Supporting Parsnip
+# Hardware Testing Fund
 
-> [!IMPORTANT]
-> **Parsnip is 100% free and open-source forever** under the MIT License — there are no paywalls, locked features, or donor-only builds.
->
-> Optional contributions go strictly toward acquiring additional ARM Mali test devices (**MediaTek Dimensity CSF `v10–v14`**, **Samsung Exynos**, **Google Tensor**, **Huawei Kirin**, and **Unisoc**) for real-silicon verification, uAPI probing, and hardware debugging.
->
-> Starring the repository, testing new releases on your device, or submitting `parsnip-probe` diagnostic reports helps the project just as much.
+Parsnip is MIT-licensed open-source software with no paywalls or donor-only builds. Optional contributions go strictly toward acquiring additional ARM Mali test devices (MediaTek Dimensity CSF `v10–v14`, Samsung Exynos, Google Tensor, Huawei Kirin, and Unisoc) for real-silicon verification and kernel debugging.
+
+Testing releases on unverified devices and submitting `parsnip-probe --dump-kbase` reports is equally useful.
 
 ---
 
-## Direct Crypto Support (Self-Custody EVM Wallet)
+## Direct Crypto Contributions (Self-Custody EVM)
 
 | Field | Details |
 | :--- | :--- |
-| **Supported Assets** | `USDT` • `USDC` • `ETH` • `BNB` |
-| **Supported Networks** | `BNB Smart Chain (BEP20)` • `Arbitrum One` • `Base` • `Linea` • `Ethereum (ERC20)` |
-| **Wallet Address** | `0xc66c27F9eb78C131Dc61f289D3e56566F9C338c0` |
+| **Assets** | `USDT` · `USDC` · `ETH` · `BNB` |
+| **Networks** | `BNB Smart Chain (BEP20)` · `Arbitrum One` · `Base` · `Linea` · `Ethereum (ERC20)` |
+| **Address** | `0xc66c27F9eb78C131Dc61f289D3e56566F9C338c0` |
 
 > [!TIP]
-> **Lowest Transfer Fees:** **BNB Smart Chain (BEP20)**, **Arbitrum One**, and **Base** offer the lowest network fees when sending `USDT` or `USDC`.
+> **BNB Smart Chain (BEP20)**, **Arbitrum One**, and **Base** have the lowest transfer fees for `USDT` and `USDC`.
 
 > [!WARNING]
-> **Network & Address Verification:** Always double-check the address (`0xc66c...338c0`) before sending, and use **only** the supported EVM networks listed above (`BEP20`, `Arbitrum One`, `Base`, `Linea`, or `ERC20`). Transfers sent over unsupported networks cannot be recovered.
+> Double-check the address (`0xc66c...338c0`) and use only the supported EVM networks listed above. Transfers sent over unsupported networks cannot be recovered.
 
 ---
 

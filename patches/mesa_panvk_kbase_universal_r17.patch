@@ -54,6 +54,84 @@ index e63c7c6..13ad513 100644
     })
  
  struct pan_kmod_dev *
+diff --git a/src/panfrost/lib/kmod/panthor_kmod.c b/src/panfrost/lib/kmod/panthor_kmod.c
+index b54818b..3f506bc 100644
+--- a/src/panfrost/lib/kmod/panthor_kmod.c
++++ b/src/panfrost/lib/kmod/panthor_kmod.c
+@@ -781,6 +781,8 @@ int
+ panthor_kmod_bo_attach_sync_point(struct pan_kmod_bo *bo, uint32_t sync_handle,
+                                   uint64_t sync_point, bool written)
+ {
++   if (bo->dev->ops != &panthor_kmod_ops)
++      return 0;
+    struct panthor_kmod_bo *panthor_bo =
+       container_of(bo, struct panthor_kmod_bo, base);
+    struct panthor_kmod_vm *panthor_vm =
+@@ -857,6 +859,11 @@ int
+ panthor_kmod_bo_get_sync_point(struct pan_kmod_bo *bo, uint32_t *sync_handle,
+                                uint64_t *sync_point, bool for_read_only_access)
+ {
++   if (bo->dev->ops != &panthor_kmod_ops) {
++      if (sync_handle) *sync_handle = 0;
++      if (sync_point) *sync_point = 0;
++      return 0;
++   }
+    struct panthor_kmod_bo *panthor_bo =
+       container_of(bo, struct panthor_kmod_bo, base);
+    bool shared =
+@@ -1391,6 +1398,8 @@ panthor_kmod_vm_query_state(struct pan_kmod_vm *vm)
+ uint32_t
+ panthor_kmod_vm_sync_handle(struct pan_kmod_vm *vm)
+ {
++   if (vm->dev->ops != &panthor_kmod_ops)
++      return 0;
+    struct panthor_kmod_vm *panthor_vm =
+       container_of(vm, struct panthor_kmod_vm, base);
+ 
+@@ -1401,6 +1410,8 @@ panthor_kmod_vm_sync_handle(struct pan_kmod_vm *vm)
+ uint64_t
+ panthor_kmod_vm_sync_lock(struct pan_kmod_vm *vm)
+ {
++   if (vm->dev->ops != &panthor_kmod_ops)
++      return 0;
+    struct panthor_kmod_vm *panthor_vm =
+       container_of(vm, struct panthor_kmod_vm, base);
+ 
+@@ -1413,6 +1424,8 @@ panthor_kmod_vm_sync_lock(struct pan_kmod_vm *vm)
+ void
+ panthor_kmod_vm_sync_unlock(struct pan_kmod_vm *vm, uint64_t new_sync_point)
+ {
++   if (vm->dev->ops != &panthor_kmod_ops)
++      return;
+    struct panthor_kmod_vm *panthor_vm =
+       container_of(vm, struct panthor_kmod_vm, base);
+ 
+@@ -1432,6 +1445,8 @@ panthor_kmod_vm_sync_unlock(struct pan_kmod_vm *vm, uint64_t new_sync_point)
+ uint32_t
+ panthor_kmod_get_flush_id(const struct pan_kmod_dev *dev)
+ {
++   if (dev->ops != &panthor_kmod_ops)
++      return 1;
+    struct panthor_kmod_dev *panthor_dev =
+       container_of(dev, struct panthor_kmod_dev, base);
+ 
+@@ -1441,6 +1456,16 @@ panthor_kmod_get_flush_id(const struct pan_kmod_dev *dev)
+ const struct drm_panthor_csif_info *
+ panthor_kmod_get_csif_props(const struct pan_kmod_dev *dev)
+ {
++   if (dev->ops != &panthor_kmod_ops) {
++      static const struct drm_panthor_csif_info kbase_csif_defaults = {
++         .csg_slot_count = 8,
++         .cs_slot_count = 8,
++         .cs_reg_count = 96,
++         .scoreboard_slot_count = 8,
++         .unpreserved_cs_reg_count = 4,
++      };
++      return &kbase_csif_defaults;
++   }
+    struct panthor_kmod_dev *panthor_dev =
+       container_of(dev, struct panthor_kmod_dev, base);
+ 
 diff --git a/src/panfrost/libpan/draw_helper.cl b/src/panfrost/libpan/draw_helper.cl
 index 0c18596..fc11f2b 100644
 --- a/src/panfrost/libpan/draw_helper.cl
@@ -1296,7 +1374,7 @@ index 0e7a6ce..856b52a 100644
  struct panvk_pool_properties {
     /* BO flags to use in the pool */
 diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
-index 9c14f7f..a817044 100644
+index 9c14f7f..d00d33e 100644
 --- a/src/panfrost/vulkan/panvk_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_physical_device.c
 @@ -31,6 +31,9 @@
@@ -1360,7 +1438,7 @@ index 9c14f7f..a817044 100644
     _mesa_blake3_update(&blake3_ctx, &device->kmod.dev->props.gpu_id,
                       sizeof(device->kmod.dev->props.gpu_id));
  
-+   static const char parsnip_ver[] = "Parsnip-v14.0-r16";
++   static const char parsnip_ver[] = "Parsnip-v14.1-r17";
 +   _mesa_blake3_update(&blake3_ctx, parsnip_ver, sizeof(parsnip_ver));
 +
     unsigned char blake3[BLAKE3_KEY_LEN];
@@ -1429,26 +1507,31 @@ index 9c14f7f..a817044 100644
     device->memory.heap_count = 1;
     device->memory.heaps[0] = (VkMemoryHeap){
        .size = heap_size,
-@@ -403,8 +449,6 @@ panvk_physical_device_init(struct panvk_physical_device *device,
-    }
- 
+@@ -405,20 +451,12 @@ panvk_physical_device_init(struct panvk_physical_device *device,
     switch (arch) {
--   case 6:
--   case 7:
-    case 11:
-    case 14:
-       if (!os_get_option("PAN_I_WANT_A_BROKEN_VULKAN_DRIVER")) {
-@@ -416,6 +460,9 @@ panvk_physical_device_init(struct panvk_physical_device *device,
-       }
-       break;
- 
-+   case 6:
-+   case 7:
+    case 6:
+    case 7:
+-   case 11:
+-   case 14:
+-      if (!os_get_option("PAN_I_WANT_A_BROKEN_VULKAN_DRIVER")) {
+-         result = panvk_errorf(instance, VK_ERROR_INCOMPATIBLE_DRIVER,
+-                               "WARNING: panvk is not well-tested on v%d, "
+-                               "pass PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1 "
+-                               "if you know what you're doing.", arch);
+-         goto fail;
+-      }
+-      break;
+-
 +   case 9:
     case 10:
++   case 11:
     case 12:
     case 13:
-@@ -750,9 +797,56 @@ panvk_GetPhysicalDeviceMemoryProperties2(
++   case 14:
+       break;
+ 
+    default:
+@@ -750,9 +788,56 @@ panvk_GetPhysicalDeviceMemoryProperties2(
            */
           p->heapUsage[0] = used;
  
@@ -1556,7 +1639,7 @@ index b428348..b5aa934 100644
     if (!device->kmod.dev) {
        result = panvk_errorf(instance, VK_ERROR_OUT_OF_HOST_MEMORY,
 diff --git a/src/panfrost/vulkan/panvk_vX_physical_device.c b/src/panfrost/vulkan/panvk_vX_physical_device.c
-index c342e59..8f39c86 100644
+index c342e59..40b81c2 100644
 --- a/src/panfrost/vulkan/panvk_vX_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_vX_physical_device.c
 @@ -50,7 +50,10 @@ panvk_per_arch(get_physical_device_extensions)(
@@ -1697,7 +1780,7 @@ index c342e59..8f39c86 100644
     snprintf(properties->driverName, VK_MAX_DRIVER_NAME_SIZE, "panvk");
     snprintf(properties->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
 -            "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
-+            "Mesa " PACKAGE_VERSION " (Parsnip v14.0-r16)");
++            "Mesa " PACKAGE_VERSION " (Parsnip v14.1-r17)");
  
     if (instance->drirc.misc.enable_gs_xfb) {
        properties->maxGeometryShaderInvocations = 32;
@@ -1890,10 +1973,10 @@ index 7148e09..8689be3 100644
  		# That may cause symbol collision, so explicitly demote everything.
 diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
 new file mode 100644
-index 0000000..2137532
+index 0000000..04d15a8
 --- /dev/null
 +++ b/src/panfrost/lib/kmod/kbase_kmod.c
-@@ -0,0 +1,1837 @@
+@@ -0,0 +1,1944 @@
 +/*
 + * SPDX-License-Identifier: MIT
 + * Copyright (c) 2026-2027 Ammar Ashraf
@@ -1915,6 +1998,10 @@ index 0000000..2137532
 +#include <sys/eventfd.h>
 +#include <sys/ioctl.h>
 +#include <sys/mman.h>
++#include <sys/utsname.h>
++#ifdef __ANDROID__
++#include <sys/system_properties.h>
++#endif
 +#include <time.h>
 +#include <unistd.h>
 +
@@ -2519,6 +2606,61 @@ index 0000000..2137532
 +   return &sp->base;
 +}
 +
++static uint32_t
++kbase_arch_major(uint64_t gpu_id)
++{
++   uint32_t arch32 = (uint32_t)((gpu_id >> 28) & 0xfU);
++   if (arch32 == 0xfU)
++      return (uint32_t)((gpu_id >> 48) & 0xffU);
++   return arch32;
++}
++
++static void
++kbase_write_init_failure_dump(const char *stage, uint32_t ioctl_cmd,
++                              uint32_t struct_sz, int err_no,
++                              bool is_csf, uint16_t kb_maj, uint16_t kb_min,
++                              uint64_t gpu_id)
++{
++   char path[256];
++   const char *tmp = getenv("TMPDIR");
++   FILE *f = fopen("/sdcard/Download/parsnip_kbase_dump.txt", "w");
++   if (!f && tmp && tmp[0]) {
++      snprintf(path, sizeof(path), "%s/parsnip_kbase_dump.txt", tmp);
++      f = fopen(path, "w");
++   }
++   if (!f)
++      f = fopen("/data/local/tmp/parsnip_kbase_dump.txt", "w");
++   if (!f)
++      return;
++
++   struct utsname un;
++   memset(&un, 0, sizeof(un));
++   uname(&un);
++   char model[92] = {0}, hw[92] = {0}, plat[92] = {0}, soc[92] = {0}, sdk[32] = {0};
++   __system_property_get("ro.product.model", model);
++   __system_property_get("ro.hardware", hw);
++   __system_property_get("ro.board.platform", plat);
++   __system_property_get("ro.soc.model", soc);
++   __system_property_get("ro.build.version.sdk", sdk);
++
++   fprintf(f,
++           "=== Parsnip v14.1-r17 kbase Init Failure Dump ===\n"
++           "Copyright (c) 2026-2027 Ammar Ashraf\n"
++           "Stage:      %s\n"
++           "Device:     %s (hw=%s plat=%s soc=%s api=%s)\n"
++           "Kernel:     %s %s (page_size=%ld)\n"
++           "kbase:      %s v%u.%u\n"
++           "gpu_id:     0x%016llx (arch_major=%u)\n"
++           "Fail ioctl: 0x%08x (size=%u) errno=%d (%s)\n",
++           stage ? stage : "unknown",
++           model[0] ? model : "unknown", hw, plat, soc, sdk,
++           un.release, un.machine, sysconf(_SC_PAGESIZE),
++           is_csf ? "CSF" : "JM", kb_maj, kb_min,
++           (unsigned long long)gpu_id, kbase_arch_major(gpu_id),
++           ioctl_cmd, struct_sz, err_no, strerror(err_no));
++   fclose(f);
++}
++
 +/* ==================== kbase GPU Properties Parsing ==================== */
 +
 +static int
@@ -2529,8 +2671,12 @@ index 0000000..2137532
 +
 +   struct kbase_ioctl_get_gpuprops gp = { 0 };
 +   int sz = ioctl(kdev->base.fd, (int)KBASE_IOCTL_GET_GPUPROPS, &gp);
-+   if (sz <= 0)
++   if (sz <= 0) {
++      kbase_write_init_failure_dump("GET_GPUPROPS(size)", KBASE_IOCTL_GET_GPUPROPS,
++                                    sizeof(gp), errno, kdev->is_csf,
++                                    kdev->kbase_major, kdev->kbase_minor, 0);
 +      return -1;
++   }
 +
 +   uint8_t *buf = calloc(1, (size_t)sz);
 +   if (!buf)
@@ -2540,12 +2686,16 @@ index 0000000..2137532
 +   gp.size = (uint32_t)sz;
 +   gp.flags = 0;
 +   if (ioctl(kdev->base.fd, (int)KBASE_IOCTL_GET_GPUPROPS, &gp) < 0) {
++      kbase_write_init_failure_dump("GET_GPUPROPS(fill)", KBASE_IOCTL_GET_GPUPROPS,
++                                    sizeof(gp), errno, kdev->is_csf,
++                                    kdev->kbase_major, kdev->kbase_minor, 0);
 +      free(buf);
 +      return -1;
 +   }
 +
 +   uint32_t prod_id = 0, major_rev = 0, minor_rev = 0, status_rev = 0;
 +   uint32_t thread_features = 0;
++   uint64_t raw_arch_id = 0;
 +
 +   size_t off = 0;
 +   while (off + 4 <= (size_t)sz) {
@@ -2580,11 +2730,15 @@ index 0000000..2137532
 +      case 59: thread_features = (uint32_t)val; break;
 +      case 82: props->afbc_features = (uint32_t)val; break;
 +      case 84: props->max_tls_instance_per_core = (uint32_t)val; break;
++      case 97: raw_arch_id = val; break; /* 64-bit ARCH_ID on CSF v10-v14 */
 +      default: break;
 +      }
 +   }
 +   free(buf);
 +
++   /* Handle 64-bit ARCH_ID (v10-v14) cleanly alongside 32-bit gpu_id (v6-v9) */
++   if (raw_arch_id && (!props->gpu_id || ((props->gpu_id >> 28) & 0xfU) == 0xfU))
++      props->gpu_id = raw_arch_id;
 +   if (!props->gpu_id && prod_id) {
 +      props->gpu_id = ((uint64_t)prod_id << 16) | ((uint64_t)major_rev << 12) |
 +                      ((uint64_t)minor_rev << 4) | status_rev;
@@ -2610,7 +2764,9 @@ index 0000000..2137532
 +      props->timestamp_frequency = 1000000000ULL; /* Kirin 990 TS=0 fallback */
 +   props->timestamp_cycles_to_ns_factor = 1000000000.0 / (double)props->timestamp_frequency;
 +
-+   uint32_t arch_maj = (uint32_t)((props->gpu_id >> 28) & 0xf);
++   uint32_t arch_maj = kbase_arch_major(props->gpu_id);
++   if (arch_maj >= 11 && arch_maj <= 14 && props->gpu_variant == 0)
++      props->gpu_variant = 4;
 +   if (arch_maj >= 15) {
 +      mesa_loge("Parsnip: Mali v%u (gpu_id=0x%llx, e.g. G2-Ultra-NX) is not yet supported by Mesa 27 PanVK.",
 +                arch_maj, (unsigned long long)props->gpu_id);
@@ -2656,9 +2812,13 @@ index 0000000..2137532
 +   uint16_t kb_maj = 11, kb_min = 0;
 +   struct kbase_ioctl_version_check ver = { .major = 11, .minor = 0 };
 +   if (ioctl(fd, (int)KBASE_IOCTL_VERSION_CHECK, &ver) < 0) {
++      int jm_err = errno;
 +      struct kbase_ioctl_version_check vcsf = { .major = 1, .minor = 0 };
-+      if (ioctl(fd, (int)KBASE_IOCTL_VERSION_CHECK_CSF, &vcsf) < 0)
++      if (ioctl(fd, (int)KBASE_IOCTL_VERSION_CHECK_CSF, &vcsf) < 0) {
++         kbase_write_init_failure_dump("VERSION_CHECK(JM+CSF)", KBASE_IOCTL_VERSION_CHECK_CSF,
++                                       sizeof(vcsf), errno ? errno : jm_err, true, 0, 0, 0);
 +         return NULL;
++      }
 +      is_csf = true;
 +      kb_maj = vcsf.major;
 +      kb_min = vcsf.minor;
@@ -2670,8 +2830,11 @@ index 0000000..2137532
 +   }
 +
 +   struct kbase_ioctl_set_flags sf = { .create_flags = 0 };
-+   if (ioctl(fd, (int)KBASE_IOCTL_SET_FLAGS, &sf) < 0 && errno != EINVAL)
++   if (ioctl(fd, (int)KBASE_IOCTL_SET_FLAGS, &sf) < 0 && errno != EINVAL) {
++      kbase_write_init_failure_dump("SET_FLAGS", KBASE_IOCTL_SET_FLAGS,
++                                    sizeof(sf), errno, is_csf, kb_maj, kb_min, 0);
 +      return NULL;
++   }
 +
 +   uint64_t hpg = kbase_host_page_size();
 +   void *track = mmap(NULL, (size_t)hpg, PROT_NONE, MAP_SHARED, fd, (off_t)KBASE_TRACKING_OFFSET);
@@ -2878,12 +3041,32 @@ index 0000000..2137532
 +   ma.in.flags = is_exec ? KBASE_MEM_FLAGS_EXEC : KBASE_MEM_FLAGS_SAME_VA;
 +
 +   if (ioctl(dev->fd, (int)KBASE_IOCTL_MEM_ALLOC, &ma) < 0) {
-+      if (kbo->dmabuf_fd >= 0) {
-+      close(kbo->dmabuf_fd);
-+      kbo->dmabuf_fd = -1;
-+   }
-+   pan_kmod_dev_free(dev, kbo);
-+      return NULL;
++      /* Fallback to KBASE_IOCTL_MEM_ALLOC_EX (56B standard CSF or 72B MediaTek v14) */
++      bool ex_ok = false;
++      if (errno == ENOTTY || errno == EINVAL) {
++         static const uint32_t alloc_ex_ioctls[] = {
++            _IOWR(0x80, 0x37, uint8_t[56]),
++            _IOWR(0x80, 0x37, uint8_t[72]),
++         };
++         uint8_t exbuf[72];
++         for (unsigned i = 0; i < ARRAY_SIZE(alloc_ex_ioctls); ++i) {
++            memset(exbuf, 0, sizeof(exbuf));
++            memcpy(exbuf + 0,  &ma.in.va_pages, 8);
++            memcpy(exbuf + 8,  &ma.in.commit_pages, 8);
++            memcpy(exbuf + 16, &ma.in.extent, 8);
++            memcpy(exbuf + 24, &ma.in.flags, 8);
++            if (ioctl(dev->fd, (int)alloc_ex_ioctls[i], exbuf) == 0) {
++               memcpy(&ma.out.flags,  exbuf + 0, 8);
++               memcpy(&ma.out.gpu_va, exbuf + 8, 8);
++               ex_ok = true;
++               break;
++            }
++         }
++      }
++      if (!ex_ok) {
++         pan_kmod_dev_free(dev, kbo);
++         return NULL;
++      }
 +   }
 +
 +   kbo->dmabuf_fd = -1;
@@ -3544,16 +3727,23 @@ index 0000000..2137532
 +      memset(kgrp, 0, sizeof(kgrp));
 +      /* Enable CSF Tiler OOM Incremental Rendering on v11-v13 by default;
 +       * default OFF on v14 (Mali-G1-Ultra) to prevent first-submit hangs. */
-+      uint32_t csf_arch = (uint32_t)((kdev->base.props.gpu_id >> 28) & 0xf);
++      uint32_t csf_arch = kbase_arch_major(kdev->base.props.gpu_id);
 +      const char *ir = getenv("PANVK_KBASE_TILER_IR");
 +      bool enable_ir = ir ? (strcmp(ir, "0") != 0) : (csf_arch < 14);
 +      if (enable_ir) {
 +         uint32_t ir_flag = 1u; /* BASE_CSF_TILER_OOM_IR */
 +         memcpy(kgrp + 40, &ir_flag, sizeof(ir_flag));
 +      }
++      int grp_rc = -1;
 +      for (unsigned i = 0; i < ARRAY_SIZE(grp_ioctls); ++i) {
-+         if (ioctl(kdev->base.fd, (int)grp_ioctls[i], kgrp) == 0 || errno != ENOTTY)
++         grp_rc = ioctl(kdev->base.fd, (int)grp_ioctls[i], kgrp);
++         if (grp_rc == 0 || (errno != ENOTTY && errno != EINVAL))
 +            break;
++      }
++      if (grp_rc < 0 && errno != ENOTTY) {
++         kbase_write_init_failure_dump("CS_QUEUE_GROUP_CREATE", grp_ioctls[0],
++                                       64, errno, true, kdev->kbase_major,
++                                       kdev->kbase_minor, kdev->base.props.gpu_id);
 +      }
 +      gc->group_handle = __sync_fetch_and_add(&kdev->next_csf_group_id, 1);
 +      return 0;
@@ -3612,7 +3802,7 @@ index 0000000..2137532
 +         _IOWR(0x80, 0x43, uint8_t[40]),
 +      };
 +      for (unsigned i = 0; i < ARRAY_SIZE(heap_ioctls); ++i) {
-+         if (ioctl(kdev->base.fd, (int)heap_ioctls[i], &kheap) == 0 || errno != ENOTTY)
++         if (ioctl(kdev->base.fd, (int)heap_ioctls[i], &kheap) == 0 || (errno != ENOTTY && errno != EINVAL))
 +            break;
 +      }
 +      tc->handle = __sync_fetch_and_add(&kdev->next_csf_heap_id, 1);
