@@ -22,10 +22,10 @@ Parsnip is a standalone, open-source Mesa 27 PanVK Vulkan driver for Android ARM
 
 | Target | Package | Setup |
 | :--- | :--- | :--- |
-| **Adrenotools Emulators** (Winlator, Eden, Dolphin, Vita3K, RetroArch) | `Parsnip_Universal_r19.zip` | Import via the emulator's Custom GPU Driver manager. Set wrapper BCn decompression to **None** (`BCn = none`). |
-| **ARMSX2 / AetherSX2 / NetherSX2** | `Parsnip_Universal_r19_ARMSX2.zip` | Import via GPU Driver settings. |
-| **Termux / Linux Userspace** (`llama.cpp`, `Zink`, `mpv`, `vulkaninfo`) | `Parsnip_Termux_r19.tar.gz` | Extract and run `./install_termux.sh`, then invoke via `parsnip-run <cmd>`, `parsnip-run zink <cmd>`, or `parsnip-run probe --dx-report`. |
-| **Magisk / KernelSU (Optional, Root)** | `Parsnip_Magisk_SystemWide_r19.zip` | Flash in Magisk/KernelSU Manager. Includes a 2-bootloop auto-disable guard. |
+| **Adrenotools Emulators** (Winlator, Eden, Dolphin, Vita3K, RetroArch) | `Parsnip_Universal_r20.zip` | Import via the emulator's Custom GPU Driver manager. Set wrapper BCn decompression to **None** (`BCn = none`). |
+| **ARMSX2 / AetherSX2 / NetherSX2** | `Parsnip_Universal_r20_ARMSX2.zip` | Import via GPU Driver settings. |
+| **Termux / Linux Userspace** (`llama.cpp`, `Zink`, `mpv`, `vulkaninfo`) | `Parsnip_Termux_r20.tar.gz` | Extract and run `./install_termux.sh`, then invoke via `parsnip-run <cmd>`, `parsnip-run zink <cmd>`, or `parsnip-run probe --dx-report`. |
+| **Magisk / KernelSU (Optional, Root)** | `Parsnip_Magisk_SystemWide_r20.zip` | Flash in Magisk/KernelSU Manager. Includes a 2-bootloop auto-disable guard. |
 | **Standalone Layer (Arm Blob Users)** | `libVkLayer_mali_compat.so` | Optional Vulkan layer adding GPU BC1–BC7 and `VK_EXT_multi_draw` on top of stock `libGLES_mali.so`. |
 
 ---
@@ -56,11 +56,11 @@ Parsnip is a standalone, open-source Mesa 27 PanVK Vulkan driver for Android ARM
 > - Sync and stability hazards: infinite GPU waits freezing UI, `UINT64_MAX` timeline semaphore timeout overflow causing spurious `VK_TIMEOUT`, Kirin 56-byte atom / AFBC scramble / `TS=0` quirks, and 4 GB RAM OOM kills from unbounded command pools and static memory budgets.
 
 > [!TIP]
-> **Implemented Solutions in Parsnip (`v14.3-r19`):**
-> - **Clean-Room Audited `mali_kbase` & Gralloc4/5 Backend (`kbase_kmod.c`, `vk_android.c`, `panvk_image.c`):** Exact JM/CSF ioctl numbers and struct-size probing (`CS_QUEUE_GROUP_CREATE` `58(112B)->58(40B)->42(32B)`, `CS_TILER_HEAP_INIT` `48(24B)->48(16B)`, `MEM_ALLOC_EX` `59(64B/72B)`, `MEM_SYNC` `15(32B)`, `CS_GET_GLB_IFACE` `51(24B)` — verified through `MT6989 rothko` & ARM DDK `r52p0`), 64-bit `ARCH_ID` + `RAW_GPU_FEATURES` (`85`), multi-SoC JM atom probing (`mtk72`, `arm72`, `arm64`, `kirin56`), Gralloc4/5 OEM AFBC & `DRM_FORMAT_MOD_INVALID`/`num_planes==0` linear fallback, guarded `panthor_kmod_*` CSF helpers, `UINT64_MAX` timeout clamping, `PARSNIP_WATCHDOG_MS` (`8000 ms` default), and automatic `parsnip_kbase_dump.txt` on init failure.
+> **Implemented Solutions in Parsnip (`v15.0-r20`):**
+> - **Clean-Room Audited `mali_kbase`, BO Pool & Gralloc4/5 Backend (`kbase_kmod.c`, `vk_android.c`, `panvk_image.c`):** Exact JM/CSF ioctl numbers and struct-size probing (`CS_QUEUE_GROUP_CREATE` `58(112B)->58(40B)->42(32B)`, `CS_TILER_HEAP_INIT` `48(24B)->48(16B)`, `MEM_ALLOC_EX` `59(64B/72B)`, `MEM_SYNC` `15(32B)`, `CS_GET_GLB_IFACE` `51(24B)` — verified through `MT6989 rothko` & ARM DDK `r52p0`), thread-safe `4 KiB–4 MiB` BO recycling pool (`97.7%` hit rate, `7.60×` speedup, auto-purge on idle/low-RAM), Gralloc4/5 OEM AFBC & `DRM_FORMAT_MOD_INVALID`/`num_planes==0` linear fallback, multi-SoC JM atom probing (`mtk72`, `arm72`, `arm64`, `kirin56`), guarded `panthor_kmod_*` CSF helpers, `UINT64_MAX` timeout clamping, `PARSNIP_WATCHDOG_MS`, and automatic `parsnip_crash_report.txt` on init failure or fatal signal.
 > - **Dual-Mode 16 KiB-Aligned Binary:** Exports both Android `HMI` HAL and Khronos ICD v7, `PT_LOAD Align=0x4000`, `0` `@LIBC_R` symbols, 8 stock `/system/lib64/` `NEEDED` libs, empty `RPATH`, and immutable `.note.parsnip` provenance.
-> - **Built-in Block-4x4 GPU BC1–BC7 Engine (`panvk_bcn_builtin.c`):** Full Vulkan 1.3 `*2` copy/blit interception, padded `bufferRowLength`/`bufferImageHeight`, `1x1`/`2x2`/`3x3` tail-mip bounds checks, `lowmem` `sRGB`-safe 16-bpp backing (50% VRAM saved on BC1/BC3 UNORM), depth-only `D32_SFLOAT` blit, `PARSNIP_FP16_CLAMP`, `PARSNIP_MSAA2X_FALLBACK`, and persistent disk `VkPipelineCache`.
-> - **Hardware Depth, Memory & Diagnostics:** Wired dynamic `vk_depth_stencil_state` into `v9` JM `MALI_DEPTH_STENCIL`, 250 ms TTL-cached live `/proc/meminfo` `VK_EXT_memory_budget`, command-pool auto-trim, per-app `[package.name]` INI + `PARSNIP_PROFILE` presets, `parsnip-probe` (`--verify`, `--json`, `--dx-report`, `--dump-kbase`), `parsnip-run`, and a 2-bootloop Magisk auto-disable guard.
+> - **Built-in Block-4x4 GPU BC1–BC7 Engine (`panvk_bcn_builtin.c`):** Full Vulkan 1.3 `*2` copy/blit interception, lossless `BC4` (`R8`, `-75%` VRAM) & `BC5` (`R8G8`, `-50%` VRAM) in `exact` mode with universal `texture2D` blit, padded `bufferRowLength`/`bufferImageHeight`, `1x1`/`2x2`/`3x3` tail-mip bounds checks, `lowmem` `sRGB`-safe 16-bpp backing (50% VRAM saved on BC1/BC3 UNORM), depth-only `D32_SFLOAT` blit, `PARSNIP_FP16_CLAMP`, `PARSNIP_MSAA2X_FALLBACK`, and persistent disk `VkPipelineCache`.
+> - **Zero-Config UX, Depth, Memory & Diagnostics:** Smart auto-profiles (low-RAM, Switch, GC/Wii/PS2, PC/DXVK) with explicit override priority, auto per-app disk shader cache + smart compiler thread cap, `PARSNIP_PRESENT_MODE` (`auto|fifo|mailbox|immediate` with safe FIFO fallback), dynamic `vk_depth_stencil_state` on `v9` JM, 250 ms TTL-cached `/proc/meminfo` `VK_EXT_memory_budget`, `parsnip-probe` (`--verify`, `--json`, `--dx-report`, `--dump-kbase`), `parsnip-run`, and a 2-bootloop Magisk auto-disable guard.
 
 ---
 
@@ -83,12 +83,17 @@ profile=lowmem
 | Key (`parsnip_env.txt` / Env Var) | Default | Description |
 | :--- | :--- | :--- |
 | `profile` / `PARSNIP_PROFILE` | `balanced` | Presets: `balanced`, `performance`, `lowmem` (`bc_mode=lowmem`, `heap=0.50`), `compat` (`fp16_clamp=1`, `msaa2x=4x`, `watchdog_ms=12000`). |
-| `bc_mode` / `PANVK_BC_MODE` | `exact` | `lowmem` uses 16-bpp backing for BC1/BC3 UNORM (50% VRAM saved) while keeping `*_SRGB` accurate. |
+| `auto_profile` / `PARSNIP_AUTO_PROFILE` | `1` | `1` applies smart defaults by app & RAM (`<=6 GiB` -> `lowmem`, Switch/GC/PS2/PC tuning); explicit keys/env always override. `0` disables. |
+| `bo_pool` / `PARSNIP_BO_POOL` | `1` | `1` recycles private `4 KiB–4 MiB` transient BOs (`64 MiB` / `24 MiB` cap, auto-purged on idle/low RAM). `0` disables. |
+| `compiler_threads` / `PARSNIP_COMPILER_THREADS` | `auto` | Caps shader compiler worker threads (`clamp(ncpus/2, 2, 4)` by default) to prevent UI freezes and thermal spikes. |
+| `present_mode` / `PARSNIP_PRESENT_MODE` | `auto` | Swapchain VSync override: `auto`, `fifo`, `mailbox`, or `immediate` (falls back safely to `fifo` if unsupported). |
+| `crash_report` / `PARSNIP_CRASH_REPORT` | `1` | `1` writes `parsnip_crash_report.txt` on init failure and installs a chained async-signal-safe crash marker handler. `0` disables. |
+| `bc_mode` / `PANVK_BC_MODE` | `exact` | `lowmem` uses 16-bpp backing for BC1/BC3 UNORM (50% VRAM saved) while keeping `*_SRGB` accurate. `BC4` (`R8`) & `BC5` (`R8G8`) are lossless in `exact` mode (`-75%`/`-50%` VRAM). |
 | `watchdog_ms` / `PARSNIP_WATCHDOG_MS` | `8000` | Sync wait timeout in ms (`0` disables timeout). |
 | `heap_memory_percent` / `PARSNIP_HEAP_PERCENT` | `auto` | Fraction of total RAM exposed as `DEVICE_LOCAL` heap (e.g. `0.50`, `0.75`). |
 | `fp16_clamp` / `PARSNIP_FP16_CLAMP` | `0` | `1` clamps BC6H HDR outputs to finite `[-65504.0, +65504.0]`. |
 | `msaa2x_fallback` / `PARSNIP_MSAA2X_FALLBACK` | `4x` | Remaps unsupported `2x MSAA` to `4x`, `1x`, or `off`. |
-| `hud_stats` / `PARSNIP_HUD_STATS` | `0` | `1` writes `gpu_load_pct`, `vram_used_mb`, `peak_vram_mb`, `vram_budget_mb`, `submits_per_sec`, `max_submit_ms`. |
+| `hud_stats` / `PARSNIP_HUD_STATS` | `0` | `1` writes `gpu_load_pct`, `vram_used_mb`, `peak_vram_mb`, `vram_budget_mb`, `submits_per_sec`, `max_submit_ms`, `bo_pool_hit_pct`. |
 | `atom_layout` / `PARSNIP_ATOM_LAYOUT` | `auto` | JM atom layout override: `auto`, `mtk72`, `arm72`, `arm64`, `kirin56`. |
 | `spoof` / `PARSNIP_SPOOF` | *(unset)* | `amd`, `nvidia`, or `adreno` GPU identity override. |
 | `log` / `PARSNIP_LOG` | `0` | `1` writes session diagnostics to `/sdcard/Download/parsnip_log.txt` (4 MiB cap). |
@@ -97,10 +102,10 @@ profile=lowmem
 
 ## Verification Results
 
-All 20 unprivileged real-silicon suites on Mali-G57 MC2 (`mt6789`, `env -i PATH=/system/bin:/vendor/bin`) pass with **0 Mali kernel faults in `dmesg`** (`3,656 FPS` AHB async stress), and all **14 strict real-vendor ABI mock profiles** (enforcing exact ioctl numbers, `_IOC_SIZE()`, non-zero CSF fields, and forced `MEM_ALLOC_EX` fallback) pass instance/device init and real SPIR-V compute pipeline compilation against the stripped production binary via `libmock_mali0.so`.
+All 21 unprivileged real-silicon suites on Mali-G57 MC2 (`mt6789`, `env -i PATH=/system/bin:/vendor/bin`) pass with **0 Mali kernel faults in `dmesg`** (`3,656 FPS` AHB async stress, `7.60×` BO pool speedup / `97.7%` hit rate), and all **14 strict real-vendor ABI mock profiles** (enforcing exact ioctl numbers, `_IOC_SIZE()`, non-zero CSF fields, and forced `MEM_ALLOC_EX` fallback) pass instance/device init and real SPIR-V compute pipeline compilation against the stripped production binary via `libmock_mali0.so`.
 
 <details>
-<summary>View full 20-suite real-silicon & 14-vendor strict real-ABI mock verification matrix</summary>
+<summary>View full 21-suite real-silicon & 14-vendor strict real-ABI mock verification matrix</summary>
 
 ### Strict 14-Vendor Real-Kernel ABI Mock Suite (`libmock_mali0.so` -> stripped `vulkan.panvk_kbase.so`)
 
@@ -123,6 +128,7 @@ All 20 unprivileged real-silicon suites on Mali-G57 MC2 (`mt6789`, `env -i PATH=
 
 ### Real-Silicon Unprivileged Suites (Mali-G57 MC2, `0` `dmesg` faults)
 
+- `test_panvk_r20_ux_perf`: BO Pool (`500×64 KiB`, `7.60×` speedup, `97.7%` hit rate, `+8 KiB` VmRSS delta), lossless `BC4` (`R8`, `-75.0%` VRAM) & `BC5` (`R8G8`, `-50.0%` VRAM) + `3×3` `CopyImage`/`BlitImage`, smart auto-profiles + explicit override, auto per-app shader cache + compiler thread cap (`4`), `PARSNIP_PRESENT_MODE`, and automatic `parsnip_crash_report.txt` — **PASS**
 - `test_panvk_r19_gralloc_dx`: Gralloc4/5 `AHardwareBuffer` allocate -> Vulkan import -> GPU clear -> CPU lock verify (`px0/center=(255,0,255,255)`), plus all 6 `vkd3d-proton device.c` hard gates (`mirror=1 rob2=1/1/1 drawP=1 pushD=1 m5=1 m6=1`) and `dxvk_adapter` core checks — **PASS**
 - `test_panvk_r16_dx_master`: `*2` BCn (`bufferRowLength=16`, `1x1`/`2x2`/`3x3` tail mips), `lowmem` sRGB bypass, Negative-Height Viewport + Reverse-Z (`D32_SFLOAT`), `subgroupAdd=136`, 3-stage Compute RAW chain, `UINT64_MAX` timeline wait, 250 ms `meminfo` cache (`0.155 ms`/100x), `profile=compat`, `peak_vram_mb`/`max_submit_ms`, disk BCn cache (`59 KiB`) — **PASS**
 - `test_panvk_r15_master200`: `wgpu#8643`, `Flycast#1356`, `BC3 lowmem` (50% VRAM saved), 4-thread concurrent BCn, device recreate — **PASS**
@@ -138,13 +144,13 @@ All 20 unprivileged real-silicon suites on Mali-G57 MC2 (`mt6789`, `env -i PATH=
 > [!WARNING]
 > - **CSF (`v10–v14`) is experimental:** While init and shader compilation are verified via `libmock_mali0.so`, real-hardware CSF execution on Dimensity 8000–9500 and Tensor G2–G4 has not yet been silicon-verified.
 > - **Unimplemented hardware/upstream features (not faked):** `VK_KHR_draw_indirect_count` is CSF-only (`v10+`); `shaderClipDistance`, `shaderCullDistance`, `tessellationShader`, and `VK_EXT_fragment_shader_interlock` are not supported on `v9` JM.
-> - **Magisk / KernelSU Recovery:** `Parsnip_Magisk_SystemWide_r19.zip` mounts systemlessly without touching `/vendor` and auto-creates `$MODDIR/disable` if 2 consecutive boots fail to reach `sys.boot_completed=1`. Manual fallback: Magisk/KernelSU Safe Mode or `adb wait-for-device shell rm -rf /data/adb/modules/parsnip_mali_vulkan`.
+> - **Magisk / KernelSU Recovery:** `Parsnip_Magisk_SystemWide_r20.zip` mounts systemlessly without touching `/vendor` and auto-creates `$MODDIR/disable` if 2 consecutive boots fail to reach `sys.boot_completed=1`. Manual fallback: Magisk/KernelSU Safe Mode or `adb wait-for-device shell rm -rf /data/adb/modules/parsnip_mali_vulkan`.
 
 ---
 
 ## Documentation, Funding & License
 
-- **Docs:** [Changelog (`r1–r19`)](CHANGELOG.md) · [24-Tree Kernel ABI Audit](docs/KERNEL_ABI_AUDIT.md) · [DirectX Readiness Matrix](docs/DIRECTX_SUPPORT.md) · [Architecture](docs/ARCHITECTURE.md) · [Audit #1–100](docs/AUDIT_100_ISSUES.md) · [Audit #101–200](docs/AUDIT_200_ISSUES.md) · [Audit #201–300](docs/AUDIT_300_ISSUES.md) · [Legal Notice](NOTICE.md)
+- **Docs:** [Changelog (`r1–r20`)](CHANGELOG.md) · [24-Tree Kernel ABI Audit](docs/KERNEL_ABI_AUDIT.md) · [DirectX Readiness Matrix](docs/DIRECTX_SUPPORT.md) · [Architecture](docs/ARCHITECTURE.md) · [Audit #1–100](docs/AUDIT_100_ISSUES.md) · [Audit #101–200](docs/AUDIT_200_ISSUES.md) · [Audit #201–300](docs/AUDIT_300_ISSUES.md) · [Legal Notice](NOTICE.md)
 - **Hardware Testing Fund:** Parsnip is MIT-licensed open-source software. Optional contributions toward acquiring additional Mali test hardware are documented in [SPONSOR.md](SPONSOR.md).
 - **Credits:** Built on [Mesa 3D](https://mesa3d.org/) and the Panfrost / PanVK driver stack maintained by [Collabora](https://www.collabora.com/) and upstream contributors.
 

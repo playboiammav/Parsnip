@@ -6,13 +6,16 @@
 #define _GNU_SOURCE
 #include <android/log.h>
 #include <ctype.h>
+#include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #define VK_USE_PLATFORM_ANDROID_KHR
 #include <vulkan/vulkan.h>
@@ -248,6 +251,8 @@ typedef struct {
     PFN_vkCmdCopyImageToBuffer cmd_copy_img_to_buf;
     PFN_vkCmdCopyImageToBuffer2 cmd_copy_img_to_buf2;
     PFN_vkCmdCopyImageToBuffer2KHR cmd_copy_img_to_buf2_khr;
+    PFN_vkDeviceWaitIdle device_wait_idle;
+    PFN_vkCreateSwapchainKHR create_swapchain;
     PFN_vkCreatePipelineCache create_pipeline_cache;
     PFN_vkDestroyPipelineCache destroy_pipeline_cache;
     PFN_vkGetPipelineCacheData get_pipeline_cache_data;
@@ -510,11 +515,12 @@ static bool ensure_pipeline(void* dk, BCnFamily fam, DeviceData* out_dev) {
             VkDescriptorSetLayoutCreateInfo dslci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 2, .pBindings = b };
             VkPushConstantRange pcr = { .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT, .offset = 0, .size = sizeof(BCnPushConstants) };
             VkPipelineLayoutCreateInfo plci = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pcr };
-            VkDescriptorPoolSize ps[2] = {
+            VkDescriptorPoolSize ps[3] = {
                 { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4096 },
                 { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4096 },
+                { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 4096 },
             };
-            VkDescriptorPoolCreateInfo dpci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 4096, .poolSizeCount = 2, .pPoolSizes = ps };
+            VkDescriptorPoolCreateInfo dpci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 4096, .poolSizeCount = 3, .pPoolSizes = ps };
             if (dev.create_dsl(dev.device, &dslci, NULL, &dsl) == VK_SUCCESS &&
                 dev.create_pl(dev.device, &plci, NULL, &pl) == VK_SUCCESS &&
                 dev.create_dpool(dev.device, &dpci, NULL, &dpool) == VK_SUCCESS) {
@@ -682,7 +688,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateImage(
     if (ci && (ci->usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) &&
         (ci->format == VK_FORMAT_R8G8B8A8_UNORM || ci->format == VK_FORMAT_R8G8B8A8_SRGB)) {
         VkImageCreateInfo mod = *ci;
-        mod.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+        mod.usage |= VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
         if (ci->format == VK_FORMAT_R8G8B8A8_SRGB)
             mod.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
         return dev.create_image(device, &mod, alloc, img);
@@ -935,7 +941,7 @@ static bool ensure_blit_pipeline(void* dk, DeviceData* out_dev) {
     VkPipeline pipe = VK_NULL_HANDLE;
 
     VkDescriptorSetLayoutBinding b[2] = {
-        { .binding = 0, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT },
+        { .binding = 0, .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT },
         { .binding = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT },
     };
     VkDescriptorSetLayoutCreateInfo dslci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 2, .pBindings = b };
@@ -977,11 +983,13 @@ static void dispatch_bcn_blit(
     int32_t dw = dx1 - dx0, dh = dy1 - dy0;
     if (dw <= 0 || dh <= 0) return;
 
+    TrackedBCnImage si_chk;
+    VkFormat src_view_fmt = find_tracked(dev->key, srcImage, &si_chk) ? si_chk.fmt_info.backing_format : VK_FORMAT_R8G8B8A8_UNORM;
     uint32_t layers = reg->srcSubresource.layerCount ? reg->srcSubresource.layerCount : 1;
     for (uint32_t l = 0; l < layers; ++l) {
         VkImageViewCreateInfo svci = {
             .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-            .image = srcImage, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = VK_FORMAT_R8G8B8A8_UNORM,
+            .image = srcImage, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = src_view_fmt,
             .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, reg->srcSubresource.mipLevel, 1, reg->srcSubresource.baseArrayLayer + l, 1 },
         };
         VkImageViewCreateInfo dvci = {
@@ -1005,7 +1013,7 @@ static void dispatch_bcn_blit(
         VkDescriptorImageInfo sii = { VK_NULL_HANDLE, sv, VK_IMAGE_LAYOUT_GENERAL };
         VkDescriptorImageInfo dii = { VK_NULL_HANDLE, dv, VK_IMAGE_LAYOUT_GENERAL };
         VkWriteDescriptorSet w[2] = {
-            { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = dset, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &sii },
+            { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = dset, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, .pImageInfo = &sii },
             { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = dset, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &dii },
         };
         dev->update_dsets(dev->device, 2, w, 0, NULL);
@@ -1252,10 +1260,53 @@ static VKAPI_ATTR void VKAPI_CALL bcn_CmdDrawMultiIndexedEXT(
     }
 }
 
+extern void pan_kmod_kbase_bo_pool_purge(void) __attribute__((weak));
+
+static VKAPI_ATTR VkResult VKAPI_CALL bcn_DeviceWaitIdle(VkDevice device) {
+    DeviceData dev;
+    if (!get_dev(device, &dev) || !dev.device_wait_idle) return VK_ERROR_DEVICE_LOST;
+    VkResult r = dev.device_wait_idle(device);
+    if (pan_kmod_kbase_bo_pool_purge) pan_kmod_kbase_bo_pool_purge();
+    return r;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateSwapchainKHR(
+    VkDevice device, const VkSwapchainCreateInfoKHR* pCreateInfo,
+    const VkAllocationCallbacks* pAllocator, VkSwapchainKHR* pSwapchain) {
+    DeviceData dev;
+    if (!get_dev(device, &dev) || !dev.create_swapchain) return VK_ERROR_INITIALIZATION_FAILED;
+    if (!pCreateInfo) return dev.create_swapchain(device, pCreateInfo, pAllocator, pSwapchain);
+
+    const char* pm = getenv("PARSNIP_PRESENT_MODE");
+    if (!pm || !pm[0] || strcasecmp(pm, "auto") == 0)
+        return dev.create_swapchain(device, pCreateInfo, pAllocator, pSwapchain);
+
+    VkSwapchainCreateInfoKHR mod = *pCreateInfo;
+    bool overridden = false;
+    if (strcasecmp(pm, "fifo") == 0) {
+        mod.presentMode = VK_PRESENT_MODE_FIFO_KHR; overridden = true;
+    } else if (strcasecmp(pm, "mailbox") == 0) {
+        mod.presentMode = VK_PRESENT_MODE_MAILBOX_KHR; overridden = true;
+    } else if (strcasecmp(pm, "immediate") == 0) {
+        mod.presentMode = VK_PRESENT_MODE_IMMEDIATE_KHR; overridden = true;
+    }
+
+    VkResult r = dev.create_swapchain(device, &mod, pAllocator, pSwapchain);
+    if (r != VK_SUCCESS && overridden && mod.presentMode != VK_PRESENT_MODE_FIFO_KHR) {
+        mod.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+        r = dev.create_swapchain(device, &mod, pAllocator, pSwapchain);
+        if (r != VK_SUCCESS)
+            r = dev.create_swapchain(device, pCreateInfo, pAllocator, pSwapchain);
+    }
+    return r;
+}
+
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL bcn_GetDeviceProcAddr(VkDevice device, const char* pName) {
     if (!pName) return NULL;
     if (strcmp(pName, "vkGetDeviceProcAddr") == 0) return (PFN_vkVoidFunction)bcn_GetDeviceProcAddr;
     if (strcmp(pName, "vkDestroyDevice") == 0) return (PFN_vkVoidFunction)bcn_DestroyDevice;
+    if (strcmp(pName, "vkDeviceWaitIdle") == 0) return (PFN_vkVoidFunction)bcn_DeviceWaitIdle;
+    if (strcmp(pName, "vkCreateSwapchainKHR") == 0) return (PFN_vkVoidFunction)bcn_CreateSwapchainKHR;
     if (strcmp(pName, "vkCreateBuffer") == 0) return (PFN_vkVoidFunction)bcn_CreateBuffer;
     if (strcmp(pName, "vkCreateImage") == 0) return (PFN_vkVoidFunction)bcn_CreateImage;
     if (strcmp(pName, "vkDestroyImage") == 0) return (PFN_vkVoidFunction)bcn_DestroyImage;
@@ -1508,6 +1559,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateDevice(
         dev.cmd_blit_image = (PFN_vkCmdBlitImage)gdpa(d, "vkCmdBlitImage");
         dev.cmd_blit_image2 = (PFN_vkCmdBlitImage2)gdpa(d, "vkCmdBlitImage2");
         dev.cmd_blit_image2_khr = (PFN_vkCmdBlitImage2KHR)gdpa(d, "vkCmdBlitImage2KHR");
+        dev.device_wait_idle = (PFN_vkDeviceWaitIdle)gdpa(d, "vkDeviceWaitIdle");
+        dev.create_swapchain = (PFN_vkCreateSwapchainKHR)gdpa(d, "vkCreateSwapchainKHR");
 
         /* Smart Native BC1-BC3 detection: ONLY pass through if underlying HW genuinely reports
          * textureCompressionBC == VK_TRUE AND SAMPLED_IMAGE_BIT (unless PARSNIP_BC_FORCE_EMU=1) */
@@ -1597,6 +1650,8 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL bcn_GetInstanceProcAddr(VkInstan
         return (PFN_vkVoidFunction)bcn_GetPhysicalDeviceFormatProperties2;
     if (strcmp(pName, "vkGetDeviceProcAddr") == 0) return (PFN_vkVoidFunction)bcn_GetDeviceProcAddr;
     if (strcmp(pName, "vkDestroyDevice") == 0) return (PFN_vkVoidFunction)bcn_DestroyDevice;
+    if (strcmp(pName, "vkDeviceWaitIdle") == 0) return (PFN_vkVoidFunction)bcn_DeviceWaitIdle;
+    if (strcmp(pName, "vkCreateSwapchainKHR") == 0) return (PFN_vkVoidFunction)bcn_CreateSwapchainKHR;
     if (strcmp(pName, "vkCreateBuffer") == 0) return (PFN_vkVoidFunction)bcn_CreateBuffer;
     if (strcmp(pName, "vkCreateImage") == 0) return (PFN_vkVoidFunction)bcn_CreateImage;
     if (strcmp(pName, "vkDestroyImage") == 0) return (PFN_vkVoidFunction)bcn_DestroyImage;
@@ -1638,6 +1693,159 @@ static void parsnip_trim(char *s) {
 }
 
 static char g_parsnip_unknown_keys[512] = {0};
+static char g_parsnip_auto_profile[256] = "none";
+static char g_crash_report_path[256] = "/sdcard/Download/parsnip_crash_report.txt";
+static char g_crash_proc_name[128] = "unknown";
+static char g_crash_gpu_info[128] = "uninitialized";
+static struct sigaction g_prev_sigact[64];
+static bool g_crash_handler_installed = false;
+
+static void parsnip_crash_write_str(int fd, const char *s) {
+    if (fd < 0 || !s) return;
+    size_t n = 0;
+    while (s[n]) n++;
+    if (n > 0) (void)write(fd, s, n);
+}
+
+static void parsnip_crash_write_num(int fd, int v) {
+    char buf[16];
+    int i = 0;
+    if (v < 0) { parsnip_crash_write_str(fd, "-"); v = -v; }
+    if (v == 0) { parsnip_crash_write_str(fd, "0"); return; }
+    while (v > 0 && i < 15) { buf[i++] = (char)('0' + (v % 10)); v /= 10; }
+    while (i > 0) { char c = buf[--i]; (void)write(fd, &c, 1); }
+}
+
+static void parsnip_signal_handler(int sig, siginfo_t *info, void *uctx) {
+    int fd = open(g_crash_report_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd >= 0) {
+        parsnip_crash_write_str(fd, "\n=== Parsnip v15.0-r20 Fatal Signal Marker ===\nCopyright (c) 2027 Ammar Ashraf\nSignal: ");
+        parsnip_crash_write_num(fd, sig);
+        parsnip_crash_write_str(fd, "\nProcess: ");
+        parsnip_crash_write_str(fd, g_crash_proc_name);
+        parsnip_crash_write_str(fd, "\nGPU: ");
+        parsnip_crash_write_str(fd, g_crash_gpu_info);
+        parsnip_crash_write_str(fd, "\n");
+        close(fd);
+    }
+    if (sig > 0 && sig < 64) {
+        struct sigaction *prev = &g_prev_sigact[sig];
+        sigaction(sig, prev, NULL);
+        if ((prev->sa_flags & SA_SIGINFO) && prev->sa_sigaction) {
+            prev->sa_sigaction(sig, info, uctx);
+            return;
+        } else if (prev->sa_handler != SIG_DFL && prev->sa_handler != SIG_IGN && prev->sa_handler != NULL) {
+            prev->sa_handler(sig);
+            return;
+        }
+    }
+    raise(sig);
+}
+
+static void parsnip_install_crash_handler(const char *cmdline) {
+    if (g_crash_handler_installed) return;
+    g_crash_handler_installed = true;
+    const char *cr = getenv("PARSNIP_CRASH_REPORT");
+    if (cr && strcmp(cr, "0") == 0) return;
+
+    if (cmdline && cmdline[0]) {
+        strncpy(g_crash_proc_name, cmdline, sizeof(g_crash_proc_name) - 1);
+        g_crash_proc_name[sizeof(g_crash_proc_name) - 1] = '\0';
+    }
+    const char *custom = getenv("PARSNIP_CRASH_REPORT_FILE");
+    if (custom && custom[0]) {
+        strncpy(g_crash_report_path, custom, sizeof(g_crash_report_path) - 1);
+        g_crash_report_path[sizeof(g_crash_report_path) - 1] = '\0';
+    } else if (access("/sdcard/Download", W_OK) == 0) {
+        strncpy(g_crash_report_path, "/sdcard/Download/parsnip_crash_report.txt", sizeof(g_crash_report_path) - 1);
+    } else {
+        const char *tmp = getenv("TMPDIR");
+        if (tmp && tmp[0])
+            snprintf(g_crash_report_path, sizeof(g_crash_report_path), "%s/parsnip_crash_report.txt", tmp);
+        else
+            strncpy(g_crash_report_path, "/data/local/tmp/parsnip_crash_report.txt", sizeof(g_crash_report_path) - 1);
+    }
+
+    static const int sigs[] = { SIGSEGV, SIGBUS, SIGABRT, SIGFPE, SIGILL };
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = parsnip_signal_handler;
+    sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+    for (size_t i = 0; i < sizeof(sigs) / sizeof(sigs[0]); ++i) {
+        int s = sigs[i];
+        if (s > 0 && s < 64)
+            sigaction(s, &sa, &g_prev_sigact[s]);
+    }
+}
+
+static uint64_t parsnip_get_total_ram_mb(void) {
+    const char *mock_ram = getenv("PARSNIP_MOCK_RAM_MB");
+    if (mock_ram && mock_ram[0]) {
+        long v = strtol(mock_ram, NULL, 10);
+        if (v > 0) return (uint64_t)v;
+    }
+    FILE *mi = fopen("/proc/meminfo", "r");
+    if (!mi) return 8192;
+    char line[128];
+    uint64_t kb = 0;
+    while (fgets(line, sizeof(line), mi)) {
+        if (strncmp(line, "MemTotal:", 9) == 0) {
+            sscanf(line + 9, "%llu", (unsigned long long *)&kb);
+            break;
+        }
+    }
+    fclose(mi);
+    return kb ? (kb / 1024ULL) : 8192;
+}
+
+static void parsnip_append_auto_tag(const char *tag) {
+    if (strcmp(g_parsnip_auto_profile, "none") == 0) {
+        strncpy(g_parsnip_auto_profile, tag, sizeof(g_parsnip_auto_profile) - 1);
+        g_parsnip_auto_profile[sizeof(g_parsnip_auto_profile) - 1] = '\0';
+    } else {
+        size_t cur = strlen(g_parsnip_auto_profile);
+        if (cur + strlen(tag) + 4 < sizeof(g_parsnip_auto_profile))
+            snprintf(g_parsnip_auto_profile + cur, sizeof(g_parsnip_auto_profile) - cur, "+%s", tag);
+    }
+}
+
+static void parsnip_apply_auto_profiles(const char *cmdline) {
+    const char *ap = getenv("PARSNIP_AUTO_PROFILE");
+    if (ap && strcmp(ap, "0") == 0) {
+        strncpy(g_parsnip_auto_profile, "disabled", sizeof(g_parsnip_auto_profile) - 1);
+        return;
+    }
+
+    const char *mock_cmd = getenv("PARSNIP_MOCK_CMDLINE");
+    const char *proc = (mock_cmd && mock_cmd[0]) ? mock_cmd : (cmdline ? cmdline : "");
+    char lower[256] = {0};
+    for (size_t i = 0; proc[i] && i < sizeof(lower) - 1; ++i)
+        lower[i] = (char)tolower((unsigned char)proc[i]);
+
+    uint64_t ram_mb = parsnip_get_total_ram_mb();
+    bool low_ram = (ram_mb <= 6144ULL);
+
+    if (low_ram) {
+        setenv("PANVK_BC_MODE", "lowmem", 0);
+        parsnip_append_auto_tag("low_ram(<=6G)");
+    }
+
+    if (strstr(lower, "eden") || strstr(lower, "citron") || strstr(lower, "sudachi") ||
+        strstr(lower, "yuzu") || strstr(lower, "ryujinx") || strstr(lower, "skyline")) {
+        setenv("PARSNIP_FP16_CLAMP", "1", 0);
+        setenv("PARSNIP_MSAA2X_FALLBACK", "4x", 0);
+        parsnip_append_auto_tag("switch_emu");
+    } else if (strstr(lower, "dolphin") || strstr(lower, "armsx2") ||
+               strstr(lower, "aethersx2") || strstr(lower, "nethersx2")) {
+        setenv("PARSNIP_MSAA2X_FALLBACK", "4x", 0);
+        parsnip_append_auto_tag("gc_wii_ps2");
+    } else if (strstr(lower, "winlator") || strstr(lower, "gamehub") ||
+               strstr(lower, "mobox") || strstr(lower, "horizon") || strstr(lower, "micewine")) {
+        setenv("PARSNIP_HEAP_PERCENT", low_ram ? "0.60" : "0.75", 0);
+        setenv("MESA_SHADER_CACHE_DISABLE", "false", 0);
+        parsnip_append_auto_tag(low_ram ? "pc_dxvk_lowram" : "pc_dxvk");
+    }
+}
 
 static void parsnip_apply_profile(const char *prof, int overwrite) {
     if (!prof || !prof[0]) return;
@@ -1693,6 +1901,8 @@ static void parsnip_load_env_file(void) {
         const char *env_prof = getenv("PARSNIP_PROFILE");
         if (env_prof && env_prof[0])
             parsnip_apply_profile(env_prof, 0);
+        parsnip_apply_auto_profiles(cmdline);
+        parsnip_install_crash_handler(cmdline);
         return;
     }
 
@@ -1746,6 +1956,11 @@ static void parsnip_load_env_file(void) {
         else if (strcasecmp(k, "force_sync") == 0) target = "PARSNIP_FORCE_SYNC";
         else if (strcasecmp(k, "bc_staging_cache") == 0) target = "PARSNIP_BC_STAGING_CACHE";
         else if (strcasecmp(k, "watchdog_ms") == 0) target = "PARSNIP_WATCHDOG_MS";
+        else if (strcasecmp(k, "auto_profile") == 0) target = "PARSNIP_AUTO_PROFILE";
+        else if (strcasecmp(k, "crash_report") == 0) target = "PARSNIP_CRASH_REPORT";
+        else if (strcasecmp(k, "bo_pool") == 0) target = "PARSNIP_BO_POOL";
+        else if (strcasecmp(k, "compiler_threads") == 0) target = "PARSNIP_COMPILER_THREADS";
+        else if (strcasecmp(k, "present_mode") == 0) target = "PARSNIP_PRESENT_MODE";
         else if (strncmp(k, "PARSNIP_", 8) == 0 || strncmp(k, "PANVK_", 6) == 0 || strncmp(k, "PAN_", 4) == 0) {
             target = k;
         } else {
@@ -1762,6 +1977,8 @@ static void parsnip_load_env_file(void) {
     const char *env_prof = getenv("PARSNIP_PROFILE");
     if (env_prof && env_prof[0])
         parsnip_apply_profile(env_prof, 0);
+    parsnip_apply_auto_profiles(cmdline);
+    parsnip_install_crash_handler(cmdline);
 }
 
 static void parsnip_log_session(VkPhysicalDevice phys, const InstanceData *inst) {
@@ -1776,6 +1993,11 @@ static void parsnip_log_session(VkPhysicalDevice phys, const InstanceData *inst)
     memset(&props, 0, sizeof(props));
     if (inst->get_phys_props) inst->get_phys_props(phys, &props);
     apply_parsnip_spoof(&props);
+    snprintf(g_crash_gpu_info, sizeof(g_crash_gpu_info), "%s (0x%04x:0x%04x API %u.%u.%u)",
+             props.deviceName, props.vendorID, props.deviceID,
+             VK_API_VERSION_MAJOR(props.apiVersion),
+             VK_API_VERSION_MINOR(props.apiVersion),
+             VK_API_VERSION_PATCH(props.apiVersion));
 
     const char *custom_log = getenv("PARSNIP_LOG_FILE");
     const char *log_path = (custom_log && custom_log[0]) ? custom_log : "/sdcard/Download/parsnip_log.txt";
@@ -1784,31 +2006,22 @@ static void parsnip_log_session(VkPhysicalDevice phys, const InstanceData *inst)
         log_path = "/data/local/tmp/parsnip_log.txt";
         f = fopen(log_path, "a");
     }
-    if (!f) {
-        const char *env_prof = getenv("PARSNIP_PROFILE");
-        if (env_prof && env_prof[0])
-            parsnip_apply_profile(env_prof, 0);
-        return;
-    }
+    if (!f) return;
     if (ftell(f) >= 4L * 1024L * 1024L) {
         fclose(f);
         f = fopen(log_path, "w");
-        if (!f) {
-        const char *env_prof = getenv("PARSNIP_PROFILE");
-        if (env_prof && env_prof[0])
-            parsnip_apply_profile(env_prof, 0);
-        return;
-    }
+        if (!f) return;
     }
 
     time_t now = time(NULL);
     const char *layout = pan_kmod_kbase_atom_layout_name ? pan_kmod_kbase_atom_layout_name() : "mtk72";
     fprintf(f,
-            "=== Parsnip v14.3-r19 Session (ts=%ld) | Copyright (c) 2027 Ammar Ashraf ===\n"
+            "=== Parsnip v15.0-r20 Session (ts=%ld) | Copyright (c) 2027 Ammar Ashraf ===\n"
             "  GPU:         %s (vendor=0x%04x device=0x%04x API=%u.%u.%u)\n"
             "  AtomLayout:  %s\n"
             "  Profile:     %s\n"
-            "  Env:         BCN=%s BC_MODE=%s SPOOF=%s SYNC=%s NOAFBC=%s HEAP_PCT=%s\n",
+            "  AutoProfile: %s\n"
+            "  Env:         BCN=%s BC_MODE=%s SPOOF=%s SYNC=%s NOAFBC=%s HEAP_PCT=%s PRESENT=%s BO_POOL=%s\n",
             (long)now,
             props.deviceName, props.vendorID, props.deviceID,
             VK_API_VERSION_MAJOR(props.apiVersion),
@@ -1816,12 +2029,15 @@ static void parsnip_log_session(VkPhysicalDevice phys, const InstanceData *inst)
             VK_API_VERSION_PATCH(props.apiVersion),
             layout,
             getenv("PARSNIP_PROFILE") ? getenv("PARSNIP_PROFILE") : "balanced(default)",
+            g_parsnip_auto_profile,
             getenv("PANVK_BCN") ? getenv("PANVK_BCN") : "1(default)",
             getenv("PANVK_BC_MODE") ? getenv("PANVK_BC_MODE") : "exact",
             getenv("PARSNIP_SPOOF") ? getenv("PARSNIP_SPOOF") : "none",
             getenv("PARSNIP_SYNC_SUBMIT") ? getenv("PARSNIP_SYNC_SUBMIT") : "0(async)",
             getenv("PANVK_NOAFBC") ? getenv("PANVK_NOAFBC") : "0",
-            getenv("PARSNIP_HEAP_PERCENT") ? getenv("PARSNIP_HEAP_PERCENT") : "auto-tier");
+            getenv("PARSNIP_HEAP_PERCENT") ? getenv("PARSNIP_HEAP_PERCENT") : "auto-tier",
+            getenv("PARSNIP_PRESENT_MODE") ? getenv("PARSNIP_PRESENT_MODE") : "auto",
+            getenv("PARSNIP_BO_POOL") ? getenv("PARSNIP_BO_POOL") : "1(default)");
     if (g_parsnip_unknown_keys[0])
         fprintf(f, "  WARNING:     Unrecognized parsnip_env.txt keys ignored: %s\n", g_parsnip_unknown_keys);
     fclose(f);

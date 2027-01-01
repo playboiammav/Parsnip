@@ -36,7 +36,7 @@ static const struct {
     char desc[160];
 } g_parsnip_probe_provenance __attribute__((section(".note.parsnip"), used, aligned(4))) = {
     8, 160, 0x50415253U, "PARSNIP",
-    "Parsnip Hardware Probe CLI | v14.3-r19 | Copyright (c) 2027 Ammar Ashraf | License: MIT | Official: https://github.com/playboiammav/Parsnip"
+    "Parsnip Hardware Probe CLI | v15.0-r20 | Copyright (c) 2027 Ammar Ashraf | License: MIT | Official: https://github.com/playboiammav/Parsnip"
 };
 
 typedef VkResult (VKAPI_CALL *PFN_vk_icdNegotiateLoaderICDInterfaceVersion)(uint32_t *);
@@ -102,7 +102,7 @@ static int run_dump_kbase(void) {
     __system_property_get("ro.build.version.sdk", sdk);
 #endif
     printf("```text\n");
-    printf("Parsnip --dump-kbase (v14.3-r19)\n");
+    printf("Parsnip --dump-kbase (v15.0-r20)\n");
     printf("Device:   %s | hw=%s | plat=%s | soc=%s\n", model, hw, plat, soc);
     printf("OS/Kern:  Android API %s | Linux %s %s | page=%ld (%ldK)\n", sdk, un.release, un.machine, psize, psize / 1024);
 
@@ -202,7 +202,7 @@ int main(int argc, char **argv) {
         explicit_path,
         "./vulkan.panvk_kbase.so",
         "/data/data/com.termux/files/usr/lib/vulkan.panvk_kbase.so",
-        "/data/user/0/com.agy/files/mali_panvk/vulkan.panvk_kbase_r19.stripped.so",
+        "/data/user/0/com.agy/files/mali_panvk/vulkan.panvk_kbase_r20.stripped.so",
     };
     void *lib = NULL;
     const char *loaded_path = NULL;

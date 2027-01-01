@@ -1393,7 +1393,7 @@ index 0e7a6ce..856b52a 100644
  struct panvk_pool_properties {
     /* BO flags to use in the pool */
 diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
-index 9c14f7f..7d6ce0b 100644
+index 9c14f7f..2788d69 100644
 --- a/src/panfrost/vulkan/panvk_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_physical_device.c
 @@ -31,6 +31,9 @@
@@ -1457,31 +1457,90 @@ index 9c14f7f..7d6ce0b 100644
     _mesa_blake3_update(&blake3_ctx, &device->kmod.dev->props.gpu_id,
                       sizeof(device->kmod.dev->props.gpu_id));
  
-+   static const char parsnip_ver[] = "Parsnip-v14.3-r19";
++   static const char parsnip_ver[] = "Parsnip-v15.0-r20";
 +   _mesa_blake3_update(&blake3_ctx, parsnip_ver, sizeof(parsnip_ver));
 +
     unsigned char blake3[BLAKE3_KEY_LEN];
     _mesa_blake3_final(&blake3_ctx, blake3);
  
-@@ -156,6 +167,17 @@ init_shader_caches(struct panvk_physical_device *device,
-    memcpy(device->cache_uuid, blake3, VK_UUID_SIZE);
- 
+@@ -158,13 +169,84 @@ init_shader_caches(struct panvk_physical_device *device,
  #ifdef ENABLE_SHADER_CACHE
-+   /* Android / Termux shader cache fallback so Godot 4, llama.cpp, and clean
-+    * environments get persistent disk shader cache hits without cold-start stalls. */
+    const uint64_t gpu_id = device->kmod.dev->props.gpu_id;
+ 
++   /* Feature 5: Smart compiler thread cap (clamp(ncpus / 2, 2, 4), overridable
++    * via PARSNIP_COMPILER_THREADS) to prevent UI freezes / thermal spikes. */
++   {
++      long ncpus = sysconf(_SC_NPROCESSORS_ONLN);
++      long cap = ncpus > 0 ? (ncpus / 2) : 2;
++      if (cap < 2) cap = 2;
++      if (cap > 4) cap = 4;
++      const char *ct_env = getenv("PARSNIP_COMPILER_THREADS");
++      if (ct_env && ct_env[0]) {
++         long ov = strtol(ct_env, NULL, 10);
++         if (ov >= 1 && ov <= 16) cap = ov;
++      }
++      char cap_str[16];
++      snprintf(cap_str, sizeof(cap_str), "%ld", cap);
++      setenv("PARSNIP_COMPILER_THREADS_ACTIVE", cap_str, 1);
++      setenv("MESA_DISK_CACHE_COMBINE_RW_WITH_SINGLE_FILE", "true", 0);
++   }
++
++   /* Feature 5: Auto per-app disk shader cache dir when MESA_SHADER_CACHE_DIR
++    * is not already set by the host app or user. */
 +   if (!getenv("MESA_SHADER_CACHE_DIR") && !getenv("XDG_CACHE_HOME")) {
++      char app_name[96] = "app";
++      FILE *cf = fopen("/proc/self/cmdline", "r");
++      if (cf) {
++         char raw[256] = {0};
++         size_t n = fread(raw, 1, sizeof(raw) - 1, cf);
++         raw[n] = '\0';
++         fclose(cf);
++         const char *base = strrchr(raw, '/');
++         const char *src = (base && base[1]) ? (base + 1) : raw;
++         size_t j = 0;
++         for (size_t i = 0; src[i] && j < sizeof(app_name) - 1; ++i) {
++            unsigned char c = (unsigned char)src[i];
++            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
++                (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-')
++               app_name[j++] = (char)c;
++         }
++         if (j > 0) app_name[j] = '\0';
++      }
++
++      char app_cache[192] = {0};
++      if (strchr(app_name, '.')) {
++         snprintf(app_cache, sizeof(app_cache), "/data/user/0/%s/cache", app_name);
++      }
++
 +      const char *tmpdir = getenv("TMPDIR");
-+      if (tmpdir && tmpdir[0] && access(tmpdir, W_OK) == 0) {
-+         setenv("MESA_SHADER_CACHE_DIR", tmpdir, 0);
-+      } else if (access("/data/local/tmp", W_OK) == 0) {
-+         setenv("MESA_SHADER_CACHE_DIR", "/data/local/tmp", 0);
++      const char *bases[4] = {
++         (app_cache[0] && access(app_cache, W_OK) == 0) ? app_cache : NULL,
++         (tmpdir && tmpdir[0] && access(tmpdir, W_OK) == 0) ? tmpdir : NULL,
++         (access("/sdcard/Download", W_OK) == 0) ? "/sdcard/Download/.parsnip_cache" : NULL,
++         (access("/data/local/tmp", W_OK) == 0) ? "/data/local/tmp" : NULL,
++      };
++      for (int i = 0; i < 4; ++i) {
++         if (!bases[i]) continue;
++         char parent[320], full[448];
++         if (strstr(bases[i], ".parsnip_cache")) {
++            mkdir(bases[i], 0700);
++            snprintf(full, sizeof(full), "%s/%s_0x%" PRIx64, bases[i], app_name, gpu_id);
++         } else {
++            snprintf(parent, sizeof(parent), "%s/parsnip_shader_cache", bases[i]);
++            mkdir(parent, 0700);
++            snprintf(full, sizeof(full), "%s/%s_0x%" PRIx64, parent, app_name, gpu_id);
++         }
++         mkdir(full, 0700);
++         if (access(full, W_OK) == 0) {
++            setenv("MESA_SHADER_CACHE_DIR", full, 0);
++            break;
++         }
 +      }
 +   }
 +
-    const uint64_t gpu_id = device->kmod.dev->props.gpu_id;
- 
     char renderer[25];
-@@ -164,7 +186,7 @@ init_shader_caches(struct panvk_physical_device *device,
+    ASSERTED int len =
+       snprintf(renderer, sizeof(renderer), "panvk_0x%016" PRIx64, gpu_id);
     assert(len == sizeof(renderer) - 1);
  
     char timestamp[BLAKE3_HEX_LEN];
@@ -1490,7 +1549,7 @@ index 9c14f7f..7d6ce0b 100644
  
     const uint64_t driver_flags = pan_get_compiler_flags(pan_arch(gpu_id));
     device->vk.disk_cache = disk_cache_create(renderer, timestamp, driver_flags);
-@@ -226,10 +248,34 @@ get_device_heaps(struct panvk_physical_device *device,
+@@ -226,10 +308,34 @@ get_device_heaps(struct panvk_physical_device *device,
     int host_coherent_not_cached_idx = -1;
     int host_cached_not_coherent_idx = -1;
  
@@ -1526,7 +1585,7 @@ index 9c14f7f..7d6ce0b 100644
     device->memory.heap_count = 1;
     device->memory.heaps[0] = (VkMemoryHeap){
        .size = heap_size,
-@@ -405,20 +451,12 @@ panvk_physical_device_init(struct panvk_physical_device *device,
+@@ -405,20 +511,12 @@ panvk_physical_device_init(struct panvk_physical_device *device,
     switch (arch) {
     case 6:
     case 7:
@@ -1550,7 +1609,7 @@ index 9c14f7f..7d6ce0b 100644
        break;
  
     default:
-@@ -750,9 +788,56 @@ panvk_GetPhysicalDeviceMemoryProperties2(
+@@ -750,9 +848,56 @@ panvk_GetPhysicalDeviceMemoryProperties2(
            */
           p->heapUsage[0] = used;
  
@@ -1658,7 +1717,7 @@ index b428348..b5aa934 100644
     if (!device->kmod.dev) {
        result = panvk_errorf(instance, VK_ERROR_OUT_OF_HOST_MEMORY,
 diff --git a/src/panfrost/vulkan/panvk_vX_physical_device.c b/src/panfrost/vulkan/panvk_vX_physical_device.c
-index c342e59..ff8ca68 100644
+index c342e59..44ad38c 100644
 --- a/src/panfrost/vulkan/panvk_vX_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_vX_physical_device.c
 @@ -50,7 +50,10 @@ panvk_per_arch(get_physical_device_extensions)(
@@ -1799,7 +1858,7 @@ index c342e59..ff8ca68 100644
     snprintf(properties->driverName, VK_MAX_DRIVER_NAME_SIZE, "panvk");
     snprintf(properties->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
 -            "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
-+            "Mesa " PACKAGE_VERSION " (Parsnip v14.3-r19)");
++            "Mesa " PACKAGE_VERSION " (Parsnip v15.0-r20)");
  
     if (instance->drirc.misc.enable_gs_xfb) {
        properties->maxGeometryShaderInvocations = 32;

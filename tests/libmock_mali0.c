@@ -204,6 +204,7 @@ int ioctl(int fd, int req, ...) {
         return 0;
 
     case 3: /* KBASE_IOCTL_GET_GPUPROPS */
+        if (getenv("PARSNIP_MOCK_FAIL_GPUPROPS")) { errno = ENOTTY; return -1; }
         if (sz != 16) { errno = ENOTTY; return -1; }
         {
             struct { uint64_t buffer; uint32_t size; uint32_t flags; } *gp = arg;

@@ -7,7 +7,7 @@ body:
     attributes:
       value: |
         Please fill in the fields below so we can reproduce and fix the issue quickly.
-        If possible, attach output from `parsnip-probe` / `parsnip-probe --dx-report` or enable `log=1` in `parsnip_env.txt`.
+        If Parsnip failed to initialize or crashed, attach `/sdcard/Download/parsnip_crash_report.txt` (generated automatically), or attach `parsnip-probe` / `parsnip-probe --dx-report` / `parsnip_log.txt`.
 
   - type: dropdown
     id: package
@@ -15,12 +15,12 @@ body:
       label: Parsnip Release & Package
       description: Select the exact release and package you tested.
       options:
-        - v14.3-r19 Adrenotools
-        - v14.3-r19 ARMSX2
-        - v14.3-r19 Termux
-        - v14.3-r19 Magisk System-Wide
+        - v15.0-r20 Adrenotools
+        - v15.0-r20 ARMSX2
+        - v15.0-r20 Termux
+        - v15.0-r20 Magisk System-Wide
+        - v14.3-r19
         - v14.2-r18
-        - v14.1-r17
         - Older / Custom Build
     validations:
       required: true
