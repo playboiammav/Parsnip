@@ -293,7 +293,7 @@ index 634e828..e3b9d5c 100644
     unsigned indirect_dep = 0;
     if (indirect) {
 diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
-index 0d2dcc9..934fe1e 100644
+index 0d2dcc9..eebec97 100644
 --- a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
 +++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
 @@ -41,6 +41,8 @@
@@ -305,7 +305,7 @@ index 0d2dcc9..934fe1e 100644
  struct panvk_draw_data {
     struct panvk_draw_info info;
     unsigned vertex_range;
-@@ -1861,6 +1863,493 @@ panvk_per_arch(CmdDrawIndexedIndirect)(VkCommandBuffer commandBuffer,
+@@ -1861,6 +1863,512 @@ panvk_per_arch(CmdDrawIndexedIndirect)(VkCommandBuffer commandBuffer,
     panvk_cmd_draw_indirect(cmdbuf, &draw);
  }
  
@@ -549,6 +549,25 @@ index 0d2dcc9..934fe1e 100644
 +   struct pan_ptr zsd = panvk_cmd_alloc_desc(cmdbuf, DEPTH_STENCIL);
 +   if (!zsd.cpu)
 +      return;
++   const struct vk_depth_stencil_state *ds = &cmdbuf->vk.dynamic_graphics_state.ds;
++   bool has_depth = cmdbuf->state.gfx.render.z_attachment.iview != NULL;
++   bool has_stencil = cmdbuf->state.gfx.render.s_attachment.iview != NULL;
++   bool depth_test = has_depth && ds->depth.test_enable;
++   bool depth_write = depth_test && ds->depth.write_enable;
++   bool stencil_test = has_stencil && ds->stencil.test_enable;
++   enum mali_func depth_func = MALI_FUNC_ALWAYS;
++   if (depth_test) {
++      switch (ds->depth.compare_op) {
++      case VK_COMPARE_OP_NEVER:            depth_func = MALI_FUNC_NEVER; break;
++      case VK_COMPARE_OP_LESS:             depth_func = MALI_FUNC_LESS; break;
++      case VK_COMPARE_OP_EQUAL:            depth_func = MALI_FUNC_EQUAL; break;
++      case VK_COMPARE_OP_LESS_OR_EQUAL:    depth_func = MALI_FUNC_LEQUAL; break;
++      case VK_COMPARE_OP_GREATER:          depth_func = MALI_FUNC_GREATER; break;
++      case VK_COMPARE_OP_NOT_EQUAL:        depth_func = MALI_FUNC_NOT_EQUAL; break;
++      case VK_COMPARE_OP_GREATER_OR_EQUAL: depth_func = MALI_FUNC_GEQUAL; break;
++      default:                             depth_func = MALI_FUNC_ALWAYS; break;
++      }
++   }
 +   pan_cast_and_pack(zsd.cpu, DEPTH_STENCIL, cfg) {
 +      cfg.front_compare_function = MALI_FUNC_ALWAYS;
 +      cfg.front_stencil_fail = MALI_STENCIL_OP_KEEP;
@@ -558,10 +577,10 @@ index 0d2dcc9..934fe1e 100644
 +      cfg.back_stencil_fail = MALI_STENCIL_OP_KEEP;
 +      cfg.back_depth_fail = MALI_STENCIL_OP_KEEP;
 +      cfg.back_depth_pass = MALI_STENCIL_OP_KEEP;
-+      cfg.depth_function = MALI_FUNC_ALWAYS;
++      cfg.depth_function = depth_func;
 +      cfg.depth_cull_enable = false;
-+      cfg.depth_write_enable = false;
-+      cfg.stencil_test_enable = false;
++      cfg.depth_write_enable = depth_write;
++      cfg.stencil_test_enable = stencil_test;
 +   }
 +
 +   /* Scissor from dynamic state or framebuffer bounds */
@@ -1277,7 +1296,7 @@ index 0e7a6ce..856b52a 100644
  struct panvk_pool_properties {
     /* BO flags to use in the pool */
 diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
-index 9c14f7f..b3f6a70 100644
+index 9c14f7f..a817044 100644
 --- a/src/panfrost/vulkan/panvk_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_physical_device.c
 @@ -31,6 +31,9 @@
@@ -1341,7 +1360,7 @@ index 9c14f7f..b3f6a70 100644
     _mesa_blake3_update(&blake3_ctx, &device->kmod.dev->props.gpu_id,
                       sizeof(device->kmod.dev->props.gpu_id));
  
-+   static const char parsnip_ver[] = "Parsnip-v13.0-r15";
++   static const char parsnip_ver[] = "Parsnip-v14.0-r16";
 +   _mesa_blake3_update(&blake3_ctx, parsnip_ver, sizeof(parsnip_ver));
 +
     unsigned char blake3[BLAKE3_KEY_LEN];
@@ -1429,47 +1448,60 @@ index 9c14f7f..b3f6a70 100644
     case 10:
     case 12:
     case 13:
-@@ -750,9 +797,43 @@ panvk_GetPhysicalDeviceMemoryProperties2(
+@@ -750,9 +797,56 @@ panvk_GetPhysicalDeviceMemoryProperties2(
            */
           p->heapUsage[0] = used;
  
 -         /* Set the budget at 90% of available to avoid thrashing */
 -         p->heapBudget[0] = vk_physical_device_heap_budget_from_system(
 -            &physical_device->vk, 0.9f, heap_size, used);
-+         /* Live Android /proc/meminfo budget with OS safety headroom to prevent
-+          * Android LMK OOM kills in llama.cpp, Godot 4, Unity, and DXVK. */
-+         uint64_t live_budget = 0;
-+         FILE *mi = fopen("/proc/meminfo", "r");
-+         if (mi) {
-+            uint64_t mem_total_kb = 0, mem_avail_kb = 0;
-+            char line[128];
-+            while (fgets(line, sizeof(line), mi)) {
-+               if (strncmp(line, "MemTotal:", 9) == 0)
-+                  sscanf(line + 9, "%" SCNu64, &mem_total_kb);
-+               else if (strncmp(line, "MemAvailable:", 13) == 0)
-+                  sscanf(line + 13, "%" SCNu64, &mem_avail_kb);
-+            }
-+            fclose(mi);
-+            if (mem_avail_kb > 0) {
-+               uint64_t total_b = mem_total_kb * 1024ULL;
-+               uint64_t avail_b = mem_avail_kb * 1024ULL;
-+               uint64_t headroom = (total_b <= 6500ULL * 1024ULL * 1024ULL)
-+                  ? (1024ULL * 1024ULL * 1024ULL)
-+                  : (total_b <= 10500ULL * 1024ULL * 1024ULL)
-+                     ? (1536ULL * 1024ULL * 1024ULL)
-+                     : (2355ULL * 1024ULL * 1024ULL);
-+               uint64_t min_budget = 128ULL * 1024ULL * 1024ULL;
-+               if (avail_b > headroom + min_budget) {
-+                  live_budget = avail_b - headroom;
-+               } else {
-+                  live_budget = avail_b / 2;
-+                  if (live_budget < min_budget)
-+                     live_budget = min_budget;
++         /* Live Android /proc/meminfo budget with 250 ms TTL cache and OS safety
++          * headroom to prevent Android LMK OOM kills while avoiding per-frame
++          * /proc/meminfo open overhead. */
++         static uint64_t s_cached_budget = 0;
++         static uint64_t s_cached_budget_ns = 0;
++         struct timespec bts;
++         clock_gettime(CLOCK_MONOTONIC, &bts);
++         uint64_t now_bns = (uint64_t)bts.tv_sec * 1000000000ULL + (uint64_t)bts.tv_nsec;
++         uint64_t live_budget = s_cached_budget;
++         if (s_cached_budget_ns == 0 || (now_bns - s_cached_budget_ns) >= 250000000ULL) {
++            live_budget = 0;
++            FILE *mi = fopen("/proc/meminfo", "r");
++            if (mi) {
++               uint64_t mem_total_kb = 0, mem_avail_kb = 0;
++               char line[128];
++               while (fgets(line, sizeof(line), mi)) {
++                  if (strncmp(line, "MemTotal:", 9) == 0)
++                     sscanf(line + 9, "%" SCNu64, &mem_total_kb);
++                  else if (strncmp(line, "MemAvailable:", 13) == 0)
++                     sscanf(line + 13, "%" SCNu64, &mem_avail_kb);
 +               }
-+               if (live_budget > heap_size)
-+                  live_budget = heap_size;
++               fclose(mi);
++               if (mem_avail_kb > 0) {
++                  uint64_t total_b = mem_total_kb * 1024ULL;
++                  uint64_t avail_b = mem_avail_kb * 1024ULL;
++                  uint64_t headroom = (total_b <= 6500ULL * 1024ULL * 1024ULL)
++                     ? (1024ULL * 1024ULL * 1024ULL)
++                     : (total_b <= 10500ULL * 1024ULL * 1024ULL)
++                        ? (1536ULL * 1024ULL * 1024ULL)
++                        : (2355ULL * 1024ULL * 1024ULL);
++                  uint64_t min_budget = 128ULL * 1024ULL * 1024ULL;
++                  if (avail_b > headroom + min_budget) {
++                     live_budget = avail_b - headroom;
++                  } else {
++                     live_budget = avail_b / 2;
++                     if (live_budget < min_budget)
++                        live_budget = min_budget;
++                  }
++                  if (live_budget > heap_size)
++                     live_budget = heap_size;
++               }
 +            }
++            s_cached_budget = live_budget;
++            s_cached_budget_ns = now_bns;
 +         }
++         if (live_budget > heap_size)
++            live_budget = heap_size;
 +         p->heapBudget[0] = live_budget ? live_budget
 +            : vk_physical_device_heap_budget_from_system(
 +                 &physical_device->vk, 0.9f, heap_size, used);
@@ -1524,7 +1556,7 @@ index b428348..b5aa934 100644
     if (!device->kmod.dev) {
        result = panvk_errorf(instance, VK_ERROR_OUT_OF_HOST_MEMORY,
 diff --git a/src/panfrost/vulkan/panvk_vX_physical_device.c b/src/panfrost/vulkan/panvk_vX_physical_device.c
-index c342e59..ec0436a 100644
+index c342e59..8f39c86 100644
 --- a/src/panfrost/vulkan/panvk_vX_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_vX_physical_device.c
 @@ -50,7 +50,10 @@ panvk_per_arch(get_physical_device_extensions)(
@@ -1665,7 +1697,7 @@ index c342e59..ec0436a 100644
     snprintf(properties->driverName, VK_MAX_DRIVER_NAME_SIZE, "panvk");
     snprintf(properties->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
 -            "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
-+            "Mesa " PACKAGE_VERSION " (Parsnip v13.0-r15)");
++            "Mesa " PACKAGE_VERSION " (Parsnip v14.0-r16)");
  
     if (instance->drirc.misc.enable_gs_xfb) {
        properties->maxGeometryShaderInvocations = 32;
@@ -1858,10 +1890,10 @@ index 7148e09..8689be3 100644
  		# That may cause symbol collision, so explicitly demote everything.
 diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
 new file mode 100644
-index 0000000..c8e1d9b
+index 0000000..2137532
 --- /dev/null
 +++ b/src/panfrost/lib/kmod/kbase_kmod.c
-@@ -0,0 +1,1806 @@
+@@ -0,0 +1,1837 @@
 +/*
 + * SPDX-License-Identifier: MIT
 + * Copyright (c) 2026-2027 Ammar Ashraf
@@ -2227,10 +2259,25 @@ index 0000000..c8e1d9b
 +
 +   bool wait_all = (flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL) != 0;
 +   struct timespec ts;
-+   bool has_timeout = (timeout_nsec >= 0 && timeout_nsec != INT64_MAX);
++   /* Guard against UINT64_MAX -> int64_t overflow (< 0) or near-INT64_MAX
++    * absolute timeouts that would otherwise overflow timespec.tv_sec or fail
++    * pthread_cond_timedwait with EINVAL / spurious VK_TIMEOUT. */
++   bool is_infinite = (timeout_nsec < 0 || timeout_nsec >= (INT64_MAX - 1000000000LL));
++   bool has_timeout = !is_infinite;
 +   if (has_timeout) {
-+      ts.tv_sec = timeout_nsec / 1000000000LL;
-+      ts.tv_nsec = timeout_nsec % 1000000000LL;
++      struct timespec now;
++      clock_gettime(CLOCK_MONOTONIC, &now);
++      int64_t max_sec = (int64_t)now.tv_sec + 3600LL;
++      int64_t req_sec = timeout_nsec / 1000000000LL;
++      long req_nsec = (long)(timeout_nsec % 1000000000LL);
++      if (req_nsec < 0) req_nsec = 0;
++      if (req_sec > max_sec) {
++         ts.tv_sec = (time_t)max_sec;
++         ts.tv_nsec = 0;
++      } else {
++         ts.tv_sec = (time_t)req_sec;
++         ts.tv_nsec = req_nsec;
++      }
 +   } else {
 +      /* GPU Hang Watchdog (PARSNIP_WATCHDOG_MS, default 8000 ms; 0 = infinite) */
 +      const char *wd = getenv("PARSNIP_WATCHDOG_MS");
@@ -2739,6 +2786,8 @@ index 0000000..c8e1d9b
 +
 +/* MangoHud-compatible driver-side GPU load & VRAM telemetry */
 +static volatile uint64_t g_kbase_vram_bytes = 0;
++static volatile uint64_t g_kbase_peak_vram_bytes = 0;
++static volatile uint64_t g_kbase_max_submit_ns = 0;
 +static volatile uint64_t g_kbase_submits = 0;
 +static volatile uint64_t g_kbase_busy_ns = 0;
 +static volatile uint64_t g_kbase_last_hud_ns = 0;
@@ -2770,6 +2819,8 @@ index 0000000..c8e1d9b
 +   if (load_pct > 100.0) load_pct = 100.0;
 +   double subs_per_sec = (double)d_sub * 1e9 / (double)dt_ns;
 +   double vram_mb = (double)g_kbase_vram_bytes / (1024.0 * 1024.0);
++   double peak_vram_mb = (double)g_kbase_peak_vram_bytes / (1024.0 * 1024.0);
++   double max_submit_ms = (double)g_kbase_max_submit_ns / 1e6;
 +
 +   double budget_mb = 0.0;
 +   FILE *mi = fopen("/proc/meminfo", "r");
@@ -2800,8 +2851,8 @@ index 0000000..c8e1d9b
 +   FILE *f = fopen(path, "w");
 +   if (!f) f = fopen("/sdcard/Download/parsnip_stats.txt", "w");
 +   if (!f) return;
-+   fprintf(f, "gpu_load_pct=%.1f\nvram_used_mb=%.2f\nvram_budget_mb=%.1f\nsubmits_per_sec=%.1f\ntotal_submits=%llu\n",
-+           load_pct, vram_mb, budget_mb, subs_per_sec, (unsigned long long)cur_sub);
++   fprintf(f, "gpu_load_pct=%.1f\nvram_used_mb=%.2f\npeak_vram_mb=%.2f\nvram_budget_mb=%.1f\nsubmits_per_sec=%.1f\nmax_submit_ms=%.3f\ntotal_submits=%llu\n",
++           load_pct, vram_mb, peak_vram_mb, budget_mb, subs_per_sec, max_submit_ms, (unsigned long long)cur_sub);
 +   fclose(f);
 +}
 +
@@ -2859,7 +2910,13 @@ index 0000000..c8e1d9b
 +
 +   uint32_t handle = p_atomic_inc_return(&kdev->next_bo_handle);
 +   pan_kmod_bo_init(&kbo->base, dev, exclusive_vm, aligned_size, flags, handle);
-+   __sync_fetch_and_add(&g_kbase_vram_bytes, (uint64_t)aligned_size);
++   uint64_t new_vram = __sync_add_and_fetch(&g_kbase_vram_bytes, (uint64_t)aligned_size);
++   uint64_t cur_peak = g_kbase_peak_vram_bytes;
++   while (new_vram > cur_peak) {
++      if (__sync_bool_compare_and_swap(&g_kbase_peak_vram_bytes, cur_peak, new_vram))
++         break;
++      cur_peak = g_kbase_peak_vram_bytes;
++   }
 +   return &kbo->base;
 +}
 +
@@ -3427,6 +3484,12 @@ index 0000000..c8e1d9b
 +         clock_gettime(CLOCK_MONOTONIC, &ts_sub1);
 +         uint64_t dt = (uint64_t)(ts_sub1.tv_sec - ts_sub0.tv_sec) * 1000000000ULL +
 +                       (uint64_t)(ts_sub1.tv_nsec - ts_sub0.tv_nsec);
++         uint64_t cur_max = g_kbase_max_submit_ns;
++         while (dt > cur_max) {
++            if (__sync_bool_compare_and_swap(&g_kbase_max_submit_ns, cur_max, dt))
++               break;
++            cur_max = g_kbase_max_submit_ns;
++         }
 +         __sync_fetch_and_add(&g_kbase_busy_ns, dt + 250000ULL);
 +         kbase_write_hud_stats_maybe(true);
 +      }

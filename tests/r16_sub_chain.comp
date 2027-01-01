@@ -1,0 +1,21 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : require
+layout(local_size_x = 16) in;
+layout(std430, set = 0, binding = 0) buffer Data { uint vals[]; } buf;
+layout(push_constant) uniform PC { uint stage; } pc;
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (pc.stage == 0u) {
+        // Stage 0: write (id + 1), then store subgroupAdd(id + 1) at slot 16
+        uint v = id + 1u;
+        buf.vals[id] = v;
+        uint s = subgroupAdd(v);
+        if (gl_SubgroupInvocationID == 0u) buf.vals[16u + gl_SubgroupID] = s;
+    } else if (pc.stage == 1u) {
+        // Stage 1: read Stage 0 output, multiply by 3
+        buf.vals[id] = buf.vals[id] * 3u;
+    } else {
+        // Stage 2: read Stage 1 output, add 7
+        buf.vals[id] = buf.vals[id] + 7u;
+    }
+}

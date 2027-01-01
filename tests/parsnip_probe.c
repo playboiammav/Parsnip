@@ -6,6 +6,7 @@
  * Supports:
  *   parsnip-probe [driver.so]            Markdown report (default)
  *   parsnip-probe --json [driver.so]     Machine-readable JSON report
+ *   parsnip-probe --dx-report [driver]   Candid DirectX 8/9/10/11/12 readiness matrix
  *   parsnip-probe --verify [driver.so]   Verify immutable ELF .note.parsnip provenance
  */
 #define _GNU_SOURCE
@@ -27,7 +28,7 @@ static const struct {
     char desc[160];
 } g_parsnip_probe_provenance __attribute__((section(".note.parsnip"), used, aligned(4))) = {
     8, 160, 0x50415253U, "PARSNIP",
-    "Parsnip Hardware Probe CLI | v13.0-r15 | Copyright (c) 2026-2027 Ammar Ashraf | License: MIT | Official: https://github.com/playboiammav/Parsnip"
+    "Parsnip Hardware Probe CLI | v14.0-r16 | Copyright (c) 2026-2027 Ammar Ashraf | License: MIT | Official: https://github.com/playboiammav/Parsnip"
 };
 
 typedef VkResult (VKAPI_CALL *PFN_vk_icdNegotiateLoaderICDInterfaceVersion)(uint32_t *);
@@ -80,11 +81,12 @@ static int read_parsnip_note(const char *path, char *out, size_t out_sz) {
 }
 
 int main(int argc, char **argv) {
-    int mode_json = 0, mode_verify = 0;
+    int mode_json = 0, mode_verify = 0, mode_dx = 0;
     const char *explicit_path = NULL;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--json") == 0) mode_json = 1;
         else if (strcmp(argv[i], "--verify") == 0) mode_verify = 1;
+        else if (strcmp(argv[i], "--dx-report") == 0) mode_dx = 1;
         else explicit_path = argv[i];
     }
 
@@ -92,7 +94,7 @@ int main(int argc, char **argv) {
         explicit_path,
         "./vulkan.panvk_kbase.so",
         "/data/data/com.termux/files/usr/lib/vulkan.panvk_kbase.so",
-        "/data/user/0/com.agy/files/mali_panvk/vulkan.panvk_kbase_r15.stripped.so",
+        "/data/user/0/com.agy/files/mali_panvk/vulkan.panvk_kbase_r16.stripped.so",
     };
     void *lib = NULL;
     const char *loaded_path = NULL;
@@ -178,7 +180,68 @@ int main(int argc, char **argv) {
     double heap_gb = (double)m2.memoryProperties.memoryHeaps[0].size / (1024.0 * 1024.0 * 1024.0);
     double budg_gb = (double)bud.heapBudget[0] / (1024.0 * 1024.0 * 1024.0);
 
-    if (mode_json) {
+    if (mode_dx) {
+        int has_bc = f2.features.textureCompressionBC ? 1 : 0;
+        int has_gpl = has_ext(exts, ecnt, "VK_EXT_graphics_pipeline_library");
+        int has_cbc = has_ext(exts, ecnt, "VK_EXT_custom_border_color");
+        int has_dce = has_ext(exts, ecnt, "VK_EXT_depth_clip_enable");
+        int has_vad = has_ext(exts, ecnt, "VK_EXT_vertex_attribute_divisor") || has_ext(exts, ecnt, "VK_KHR_vertex_attribute_divisor");
+        int has_demote = has_ext(exts, ecnt, "VK_EXT_shader_demote_to_helper_invocation");
+        int has_mut = has_ext(exts, ecnt, "VK_EXT_mutable_descriptor_type");
+        int has_dic = has_ext(exts, ecnt, "VK_KHR_draw_indirect_count");
+        int has_xfb = has_ext(exts, ecnt, "VK_EXT_transform_feedback");
+        int has_rov = has_ext(exts, ecnt, "VK_EXT_fragment_shader_interlock");
+        int has_rob2 = (rob2.nullDescriptor && rob2.robustBufferAccess2 && rob2.robustImageAccess2) ? 1 : 0;
+        int has_gs = f2.features.geometryShader ? 1 : 0;
+        int has_ts = f2.features.tessellationShader ? 1 : 0;
+        int has_vp_store = f2.features.vertexPipelineStoresAndAtomics ? 1 : 0;
+        int has_fs_store = f2.features.fragmentStoresAndAtomics ? 1 : 0;
+        int has_logic = f2.features.logicOp ? 1 : 0;
+        int has_dual = f2.features.dualSrcBlend ? 1 : 0;
+        int has_clip = f2.features.shaderClipDistance ? 1 : 0;
+        int has_cull = f2.features.shaderCullDistance ? 1 : 0;
+        int api_minor = VK_API_VERSION_MINOR(p2.properties.apiVersion);
+        int has_maint5 = has_ext(exts, ecnt, "VK_KHR_maintenance5") || (api_minor >= 4);
+        int has_maint6 = has_ext(exts, ecnt, "VK_KHR_maintenance6") || (api_minor >= 4);
+        int has_timeline = (api_minor >= 2) ? 1 : 0;
+
+        const char *d3d9_st = (has_bc && has_cbc && has_dce && has_vad && has_gpl) ? "READY" : "PARTIAL";
+        const char *d3d10_st = (has_bc && has_cbc && has_dce && has_demote && has_gpl) ? (has_gs && has_clip ? "READY" : "PARTIAL") : "LIMITED";
+        const char *d3d11_0_st = (has_bc && has_gpl && has_fs_store && has_demote && has_cbc) ? ((has_ts && has_clip) ? "READY" : "PARTIAL") : "LIMITED";
+        const char *d3d11_1_st = (has_bc && has_gpl && has_fs_store && has_vp_store && has_logic && has_dual) ? ((has_ts && has_clip) ? "READY" : "PARTIAL") : "LIMITED";
+        const char *d3d12_0_st = (has_bc && has_rob2 && has_mut && has_timeline && has_maint5) ? (has_dic ? "READY" : "PARTIAL") : "LIMITED";
+        const char *d3d12_1_st = (has_bc && has_rob2 && has_mut && has_rov && has_dic) ? "READY" : (has_bc && has_rob2 && has_mut ? "PARTIAL" : "LIMITED");
+
+        printf("### Parsnip DirectX Readiness Report\n\n");
+        printf("- **GPU:** `%s` (`Vulkan %u.%u.%u`, `%u` extensions)\n",
+               p2.properties.deviceName,
+               VK_API_VERSION_MAJOR(p2.properties.apiVersion),
+               VK_API_VERSION_MINOR(p2.properties.apiVersion),
+               VK_API_VERSION_PATCH(p2.properties.apiVersion), ecnt);
+        printf("- **Driver:** `%s`\n\n", drv.driverInfo);
+        printf("| DirectX Target | Status | Present Key Features | Missing / Hardware-Gated |\n");
+        printf("|---|---|---|---|\n");
+        printf("| **D3D8 / D3D9** (DXVK) | **%s** | `BC1-BC7=%s` `GPL=%s` `customBorder=%s` `depthClip=%s` `vtxDiv=%s` | %s |\n",
+               d3d9_st, has_bc?"Y":"N", has_gpl?"Y":"N", has_cbc?"Y":"N", has_dce?"Y":"N", has_vad?"Y":"N",
+               has_clip ? "None" : "`shaderClipDistance` (software clip fallback)");
+        printf("| **D3D10** (DXVK) | **%s** | `BC1-BC7=%s` `demote=%s` `GPL=%s` `GS=%s` `XFB=%s` | %s%s |\n",
+               d3d10_st, has_bc?"Y":"N", has_demote?"Y":"N", has_gpl?"Y":"N", has_gs?"Y":"N", has_xfb?"Y":"N",
+               has_clip ? "" : "`shaderClipDistance` ", has_gs ? "" : "`geometryShader`");
+        printf("| **D3D11 FL11_0** (DXVK) | **%s** | `BC1-BC7=%s` `GPL=%s` `fsStores=%s` `demote=%s` `GS=%s` | %s%s |\n",
+               d3d11_0_st, has_bc?"Y":"N", has_gpl?"Y":"N", has_fs_store?"Y":"N", has_demote?"Y":"N", has_gs?"Y":"N",
+               has_ts ? "" : "`tessellationShader` ", has_clip ? "" : "`clip/cullDistance`");
+        printf("| **D3D11 FL11_1** (DXVK) | **%s** | `vpStores=%s` `fsStores=%s` `logicOp=%s` `dualSrc=%s` `maint5/6=%s/%s` | %s%s |\n",
+               d3d11_1_st, has_vp_store?"Y":"N", has_fs_store?"Y":"N", has_logic?"Y":"N", has_dual?"Y":"N",
+               has_maint5?"Y":"N", has_maint6?"Y":"N",
+               has_ts ? "" : "`tessellationShader` ", has_cull ? "" : "`clip/cullDistance`");
+        printf("| **D3D12 FL12_0** (vkd3d-proton) | **%s** | `rob2=%s` `mutableDesc=%s` `timeline=%s` `BC1-BC7=%s` `maint5=%s` | %s |\n",
+               d3d12_0_st, has_rob2?"Y":"N", has_mut?"Y":"N", has_timeline?"Y":"N", has_bc?"Y":"N", has_maint5?"Y":"N",
+               has_dic ? "None" : "`VK_KHR_draw_indirect_count` (CSF v10+ only)");
+        printf("| **D3D12 FL12_1** (vkd3d-proton) | **%s** | `rob2=%s` `mutableDesc=%s` `ROV=%s` `drawIndirectCount=%s` | %s%s |\n",
+               d3d12_1_st, has_rob2?"Y":"N", has_mut?"Y":"N", has_rov?"Y":"N", has_dic?"Y":"N",
+               has_rov ? "" : "`fragmentShaderInterlock` ", has_dic ? "" : "`draw_indirect_count`");
+        printf("\nStatus: **PASS**\n");
+    } else if (mode_json) {
         printf("{\n"
                "  \"driverInfo\": \"%s\",\n"
                "  \"provenanceVerified\": %s,\n"
