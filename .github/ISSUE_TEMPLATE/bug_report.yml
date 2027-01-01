@@ -15,10 +15,11 @@ body:
       label: Parsnip Release & Package
       description: Select the exact release and package you tested.
       options:
-        - v14.2-r18 Adrenotools
-        - v14.2-r18 ARMSX2
-        - v14.2-r18 Termux
-        - v14.2-r18 Magisk System-Wide
+        - v14.3-r19 Adrenotools
+        - v14.3-r19 ARMSX2
+        - v14.3-r19 Termux
+        - v14.3-r19 Magisk System-Wide
+        - v14.2-r18
         - v14.1-r17
         - Older / Custom Build
     validations:

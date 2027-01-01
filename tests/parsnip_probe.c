@@ -36,7 +36,7 @@ static const struct {
     char desc[160];
 } g_parsnip_probe_provenance __attribute__((section(".note.parsnip"), used, aligned(4))) = {
     8, 160, 0x50415253U, "PARSNIP",
-    "Parsnip Hardware Probe CLI | v14.2-r18 | Copyright (c) 2027 Ammar Ashraf | License: MIT | Official: https://github.com/playboiammav/Parsnip"
+    "Parsnip Hardware Probe CLI | v14.3-r19 | Copyright (c) 2027 Ammar Ashraf | License: MIT | Official: https://github.com/playboiammav/Parsnip"
 };
 
 typedef VkResult (VKAPI_CALL *PFN_vk_icdNegotiateLoaderICDInterfaceVersion)(uint32_t *);
@@ -102,7 +102,7 @@ static int run_dump_kbase(void) {
     __system_property_get("ro.build.version.sdk", sdk);
 #endif
     printf("```text\n");
-    printf("Parsnip --dump-kbase (v14.2-r18)\n");
+    printf("Parsnip --dump-kbase (v14.3-r19)\n");
     printf("Device:   %s | hw=%s | plat=%s | soc=%s\n", model, hw, plat, soc);
     printf("OS/Kern:  Android API %s | Linux %s %s | page=%ld (%ldK)\n", sdk, un.release, un.machine, psize, psize / 1024);
 
@@ -202,7 +202,7 @@ int main(int argc, char **argv) {
         explicit_path,
         "./vulkan.panvk_kbase.so",
         "/data/data/com.termux/files/usr/lib/vulkan.panvk_kbase.so",
-        "/data/user/0/com.agy/files/mali_panvk/vulkan.panvk_kbase_r18.stripped.so",
+        "/data/user/0/com.agy/files/mali_panvk/vulkan.panvk_kbase_r19.stripped.so",
     };
     void *lib = NULL;
     const char *loaded_path = NULL;
@@ -270,7 +270,10 @@ int main(int argc, char **argv) {
     VkPhysicalDeviceProperties2 p2 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &drv };
     pProps2(phys, &p2);
 
-    VkPhysicalDeviceRobustness2FeaturesEXT rob2 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT };
+    VkPhysicalDeviceVulkan11Features f11 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES };
+    VkPhysicalDeviceVulkan12Features f12 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &f11 };
+    VkPhysicalDeviceVulkan14Features f14 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES, .pNext = &f12 };
+    VkPhysicalDeviceRobustness2FeaturesEXT rob2 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT, .pNext = &f14 };
     VkPhysicalDeviceFeatures2 f2 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &rob2 };
     pFeats2(phys, &f2);
 
@@ -309,9 +312,13 @@ int main(int argc, char **argv) {
         int has_clip = f2.features.shaderClipDistance ? 1 : 0;
         int has_cull = f2.features.shaderCullDistance ? 1 : 0;
         int api_minor = VK_API_VERSION_MINOR(p2.properties.apiVersion);
-        int has_maint5 = has_ext(exts, ecnt, "VK_KHR_maintenance5") || (api_minor >= 4);
-        int has_maint6 = has_ext(exts, ecnt, "VK_KHR_maintenance6") || (api_minor >= 4);
-        int has_timeline = (api_minor >= 2) ? 1 : 0;
+        int has_maint5 = f14.maintenance5 || has_ext(exts, ecnt, "VK_KHR_maintenance5");
+        int has_maint6 = f14.maintenance6 || has_ext(exts, ecnt, "VK_KHR_maintenance6");
+        int has_push_desc = f14.pushDescriptor || has_ext(exts, ecnt, "VK_KHR_push_descriptor");
+        int has_mirror = f12.samplerMirrorClampToEdge || has_ext(exts, ecnt, "VK_KHR_sampler_mirror_clamp_to_edge");
+        int has_draw_params = f11.shaderDrawParameters || has_ext(exts, ecnt, "VK_KHR_shader_draw_parameters");
+        int has_timeline = f12.timelineSemaphore || (api_minor >= 2);
+        int vkd3d_core6 = (has_mirror && has_rob2 && has_draw_params && has_push_desc && has_maint5 && has_maint6) ? 1 : 0;
 
         const char *d3d9_st = (has_bc && has_cbc && has_dce && has_vad && has_gpl) ? "READY" : "PARTIAL";
         const char *d3d10_st = (has_bc && has_cbc && has_dce && has_demote && has_gpl) ? (has_gs && has_clip ? "READY" : "PARTIAL") : "LIMITED";
@@ -342,8 +349,9 @@ int main(int argc, char **argv) {
                d3d11_1_st, has_vp_store?"Y":"N", has_fs_store?"Y":"N", has_logic?"Y":"N", has_dual?"Y":"N",
                has_maint5?"Y":"N", has_maint6?"Y":"N",
                has_ts ? "" : "`tessellationShader` ", has_cull ? "" : "`clip/cullDistance`");
-        printf("| **D3D12 FL12_0** (vkd3d-proton) | **%s** | `rob2=%s` `mutableDesc=%s` `timeline=%s` `BC1-BC7=%s` `maint5=%s` | %s |\n",
-               d3d12_0_st, has_rob2?"Y":"N", has_mut?"Y":"N", has_timeline?"Y":"N", has_bc?"Y":"N", has_maint5?"Y":"N",
+        printf("| **D3D12 FL12_0** (vkd3d-proton) | **%s** | `core6(mirror/rob2/drawP/pushD/m5/m6)=%s` `mutDesc=%s` `BC1-BC7=%s` | %s |\n",
+               (vkd3d_core6 && has_bc && has_mut && has_timeline) ? (has_dic ? "READY" : "PARTIAL") : "LIMITED",
+               vkd3d_core6?"Y":"N", has_mut?"Y":"N", has_bc?"Y":"N",
                has_dic ? "None" : "`VK_KHR_draw_indirect_count` (CSF v10+ only)");
         printf("| **D3D12 FL12_1** (vkd3d-proton) | **%s** | `rob2=%s` `mutableDesc=%s` `ROV=%s` `drawIndirectCount=%s` | %s%s |\n",
                d3d12_1_st, has_rob2?"Y":"N", has_mut?"Y":"N", has_rov?"Y":"N", has_dic?"Y":"N",

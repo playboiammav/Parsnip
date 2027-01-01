@@ -46,7 +46,9 @@ static const MockProfile g_profiles[] = {
     /* 1. MediaTek Helio G99 / Dimensity JM (v9, Mali-G57 MC2, r32p1) */
     { "mtk_g57_jm",   false, 11,  0, 0x90930010ULL, 0x5,   0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0},  512, 0, 0, 0, 0, 0, false },
     /* 2. MediaTek Dimensity CSF (v11, Mali-G615, r44p0 Duchamp: nr=58 112B, nr=48 24B, MEM_ALLOC_EX 64B) */
-    { "mtk_g615_csf", true,   1, 20, 0xb8030000ULL, 0x3f,  0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 1024, 1, 0, 58, 112, 24, true },
+    { "mtk_g615_csf",   true,   1, 20, 0xb8030000ULL, 0x3f,  0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 1024, 1, 0, 58, 112, 24, true },
+    /* 2b. MediaTek Dimensity 9300+ MT6989 rothko (v12 CSF, Immortalis-G720, r44p1/r52p0: nr=58 112B, nr=48 24B, MEM_ALLOC_EX 64B) */
+    { "mtk_mt6989_g720",true,   1, 25, 0xc8000000ULL, 0xfff, 0x08130206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 2048, 1, 0, 58, 112, 24, true },
     /* 3. Google Tensor G1 (v9 JM, Mali-G78, r32p1-00pxl1) */
     { "tensor_g1_jm", false, 11,  0, 0x92020010ULL, 0xffff,0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 1024, 0, 0, 0, 0, 0, false },
     /* 4. Google Tensor G2 (v10 CSF, Mali-G710, r38p1: nr=58 40B, nr=48 24B) */

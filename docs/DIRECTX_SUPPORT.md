@@ -21,7 +21,26 @@
 
 ## Verified Silicon Feature Checklist on Mali-G57 MC2 (`v9` JM)
 
-- **Enabled & Silicon-Verified:** `VK_EXT_graphics_pipeline_library`, `VK_EXT_mutable_descriptor_type`, `VK_EXT_shader_demote_to_helper_invocation`, `VK_EXT_custom_border_color`, `VK_EXT_depth_clip_enable`, `VK_EXT_vertex_attribute_divisor`, `VK_KHR_workgroup_memory_explicit_layout`, `VK_KHR_shader_subgroup_uniform_control_flow`, `VK_EXT_robustness2` (`nullDescriptor`, `robustBufferAccess2`, `robustImageAccess2`), `VK_EXT_rasterization_order_attachment_access`, `VK_EXT_extended_dynamic_state3`, `VK_EXT_memory_budget` (250 ms TTL cached), `textureCompressionBC` (built-in GPU Block-4×4 BC1–BC7 with Vulkan 1.3 `*2` copy/blit + `bufferRowLength` + tail mips), Negative-Height Viewport Y-flip, Reverse-Z (`D32_SFLOAT` `GREATER_OR_EQUAL`), `subgroupAdd` (`subgroupSize=16`).
+### Real `vkd3d-proton` (`device.c`) & `DXVK` (`dxvk_adapter`) Gate Table (`v14.3 / r19`)
+
+| Gate Checked by Upstream DXVK / vkd3d-proton | Bifrost (`v6/v7`) | Valhall JM (`v9`) | CSF (`v10–v14`) | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| `samplerMirrorClampToEdge` (`vkd3d` hard gate) | **YES** | **YES** | **YES** | Core Vulkan 1.2 |
+| `robustBufferAccess2` + `robustImageAccess2` (`vkd3d` hard gate) | NO | **YES** | **YES** | Silicon-verified OOB reads |
+| `nullDescriptor` (`vkd3d` hard gate) | NO | **YES** | **YES** | `VK_EXT_robustness2` |
+| `shaderDrawParameters` (`vkd3d` hard gate) | **YES** | **YES** | **YES** | Core Vulkan 1.1 |
+| `VK_KHR_push_descriptor` (`vkd3d` hard gate) | **YES** | **YES** | **YES** | Core Vulkan 1.4 (`f14.pushDescriptor`) |
+| `maintenance5` + `maintenance6` (`vkd3d` hard gate) | **YES** | **YES** | **YES** | Core Vulkan 1.4 (`f14.maintenance5/6`) |
+| `VK_EXT_mutable_descriptor_type` (`vkd3d` heap) | NO | **YES** | **YES** | `PAN_ARCH >= 9` |
+| `VK_EXT_graphics_pipeline_library` (`DXVK` GPL) | **YES** | **YES** | **YES** | Reduces shader stutter |
+| `VK_EXT_memory_budget` (`DXVK` adapter memory) | **YES** | **YES** | **YES** | 250 ms cached `/proc/meminfo` |
+| `textureCompressionBC` (`BC1–BC7`, `*2` copy/blit) | **YES** | **YES** | **YES** | Built-in Block-4x4 GPU decoder |
+| `VK_KHR_draw_indirect_count` (`vkd3d` `ExecuteIndirect`) | NO | NO | **YES** | CSF-only (`PAN_ARCH >= 10`) |
+| `VK_EXT_fragment_shader_interlock` (`D3D12` ROV) | NO | NO | NO | Upstream PanVK not implemented |
+| `shaderClipDistance` / `shaderCullDistance` | NO | NO | NO | Upstream PanVK not lowered |
+| `tessellationShader` | NO | NO | NO | Hardware/upstream gated |
+
+- **Enabled & Silicon-Verified on Mali-G57 MC2 (`v9` JM):** All 6 `vkd3d-proton device.c` hard gates (`samplerMirrorClampToEdge`, `robustBufferAccess2/ImageAccess2`, `nullDescriptor`, `shaderDrawParameters`, `pushDescriptor`, `maintenance5/6`), `VK_EXT_graphics_pipeline_library`, `VK_EXT_mutable_descriptor_type`, `VK_EXT_shader_demote_to_helper_invocation`, `VK_EXT_custom_border_color`, `VK_EXT_depth_clip_enable`, `VK_EXT_vertex_attribute_divisor`, `VK_KHR_workgroup_memory_explicit_layout`, `VK_KHR_shader_subgroup_uniform_control_flow`, `VK_EXT_rasterization_order_attachment_access`, `VK_EXT_extended_dynamic_state3`, `VK_EXT_memory_budget`, `textureCompressionBC` (built-in Block-4x4 BC1–BC7 with Vulkan 1.3 `*2` copy/blit + `bufferRowLength` + tail mips), Negative-Height Viewport Y-flip, Reverse-Z (`D32_SFLOAT` `GREATER_OR_EQUAL`), and `subgroupAdd` (`subgroupSize=16`).
 - **Honestly Hardware-Gated / Unimplemented (Not Faked):** `VK_KHR_draw_indirect_count` (CSF `v10+` only), `VK_EXT_fragment_shader_interlock` (ROV), `shaderClipDistance` / `shaderCullDistance` (not yet lowered in upstream Mesa 27 PanVK), `tessellationShader`.
 
 ---

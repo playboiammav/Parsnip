@@ -20,7 +20,7 @@
 typedef PFN_vkVoidFunction (VKAPI_CALL *PFN_gipa)(VkInstance, const char *);
 
 int main(int argc, char **argv) {
-    const char *so_path = (argc > 1) ? argv[1] : "/data/user/0/com.agy/files/mali_panvk/vulkan.panvk_kbase_r18.stripped.so";
+    const char *so_path = (argc > 1) ? argv[1] : "/data/user/0/com.agy/files/mali_panvk/vulkan.panvk_kbase_r19.stripped.so";
     const char *prof = getenv("PARSNIP_MOCK_PROFILE");
     if (!prof) prof = "unknown";
 

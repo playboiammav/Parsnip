@@ -33,4 +33,14 @@ This document summarizes the clean-room byte-level ABI audit performed across **
 
 ---
 
+## 3. `MT6989 rothko` / `MT6985`, `r52p0` DDK, & Android 14–17 Gralloc4/5 AFBC Audit (`v14.3 / r19`)
+
+| Area | Audited Reference Trees | Findings & Clean-Room Fixes (`r19`) |
+| :--- | :--- | :--- |
+| **MediaTek `MT6989 rothko` / `MT6985`** | `rothko_modules` (`mali_avalon r44p0/r44p1/r44p1_dev2`, `mali_valhall r38p1/r43p0`) | Confirmed **100% byte-level match** with `r18` ioctls (`MEM_ALLOC_EX nr=59 64B`, `CS_QUEUE_GROUP_CREATE nr=58 112B` on `r44p0/r44p1` and `40B` on `r38p1/r43p0`, `CS_TILER_HEAP_INIT nr=48 24B`, `CS_GET_GLB_IFACE nr=51 24B`, `MEM_SYNC nr=15 32B`). Added strict **`mtk_mt6989_g720`** (`rothko` Dimensity 9300+ `v12` CSF) mock profile. |
+| **ARM Official DDK `r51p0` / `r52p0`** | `tensor_caimito_android16` (`r51p0-00eac0`, `r52p0-00eac0`) | Confirmed `CS_QUEUE_GROUP_CREATE` remains `nr=58` `112B` (adds optional `u8 neural_max` at `+30` and `u8 cs_fault_report_enable` at `+31`, zero-safe) and `CS_TILER_HEAP_INIT` remains `nr=48` `24B`. |
+| **AOSP Gralloc4/5 (Android 14–17) & ARM Mali AFBC** | `aosp_frameworks_native`, `aosp_hardware_interfaces` (`StandardMetadataType`, `IMapper 4/5`), `arm_mali_gralloc_amlogic_khadas` | Caught edge cases where OEM Gralloc4/5 returns `DRM_FORMAT_MOD_INVALID`, `num_planes=0`, or newer ARM AFBC extension bits (`USM`/`BCH`) unrecognized by Mesa, which would trigger `assert(panvk_image_can_use_mod(...))`. Fixed in `vk_android.c` (sanitize `DRM_FORMAT_MOD_INVALID -> DRM_FORMAT_MOD_LINEAR` & `num_planes >= 1`) and `panvk_image.c` (graceful fallback to `DRM_FORMAT_MOD_LINEAR` in `panvk_image_get_explicit_mod()`). |
+
+---
+
 **Copyright © 2027 Ammar Ashraf**

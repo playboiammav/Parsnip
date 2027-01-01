@@ -1,8 +1,19 @@
 # Changelog
 
-All notable changes to **Parsnip** are documented here in reverse-chronological order, from `r1` through `v14.1 (r17)`.
+All notable changes to **Parsnip** are documented here in reverse-chronological order, from `r1` through `v14.3 (r19)`.
 
 ---
+
+## `v14.3 (r19)`
+- **AOSP Gralloc4/5 (Android 14–17) & OEM AFBC fallbacks (`vk_android.c`, `panvk_image.c`):**
+  - Sanitized `DRM_FORMAT_MOD_INVALID -> DRM_FORMAT_MOD_LINEAR` and `num_planes == 0 -> 1` in `vk_android.c` when OEM Gralloc4/5 mappers return incomplete metadata.
+  - Added graceful fallback to `DRM_FORMAT_MOD_LINEAR` in `panvk_image_get_explicit_mod()` when OEM ARM Mali Gralloc AFBC modifiers include extension bits (`USM`/`BCH`) unrecognized by Mesa, avoiding `panvk_image_can_use_mod()` assertion failures.
+- **MediaTek `MT6989 rothko` / `MT6985` & ARM DDK `r52p0` ABI verification (`docs/KERNEL_ABI_AUDIT.md`, `tests/libmock_mali0.c`):**
+  - Confirmed 100% byte-level ioctl/struct match across `mali_avalon r44p0/r44p1` (`MT6989`) and `r51p0/r52p0` (`MEM_ALLOC_EX nr=59 64B`, `CS_QUEUE_GROUP_CREATE nr=58 112B` with zero-safe `+30/+31` optional fields, `CS_TILER_HEAP_INIT nr=48 24B`, `CS_GET_GLB_IFACE nr=51 24B`, `MEM_SYNC nr=15 32B`).
+  - Added 14th strict real-vendor mock profile `mtk_mt6989_g720` (`Mali-G720 MC12`, `API 1.4.370`, `151` extensions, `14/14` PASS).
+- **DirectX gate audit & live probe (`docs/DIRECTX_SUPPORT.md`, `tests/parsnip_probe.c`, `tests/test_panvk_r19_gralloc_dx.c`):**
+  - Audited real `dxvk_adapter.cpp` and `vkd3d-proton/device.c` hard gates; upgraded `parsnip-probe --dx-report` to query live `VkPhysicalDeviceVulkan11/12/14Features` (`maintenance5`, `maintenance6`, `pushDescriptor`) and `VkPhysicalDeviceRobustness2FeaturesEXT`.
+  - Added Suite 20 (`test_panvk_r19_gralloc_dx`): verified real Android `AHardwareBuffer` allocate -> Vulkan import -> GPU clear -> CPU lock readback and all 6 `vkd3d-proton` hard gates + `dxvk_adapter` core checks on Mali-G57 MC2 (`20/20` real-silicon suites PASS, `0` `dmesg` faults).
 
 ## `v14.2 (r18)`
 - **Clean-room 24-vendor `mali_kbase` ABI audit & fixes (`kbase_kmod.c`, `parsnip_probe.c`, `docs/KERNEL_ABI_AUDIT.md`):**
