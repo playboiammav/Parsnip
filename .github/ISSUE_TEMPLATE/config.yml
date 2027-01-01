@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: DirectX & Emulator Compatibility Guide
+    url: https://github.com/playboiammav/Parsnip/blob/main/docs/DIRECTX_SUPPORT.md
+    about: Check the candid DirectX 8/9/10/11/12 matrix, hardware limits, and golden DXVK/vkd3d-proton configs before opening an issue.
+  - name: Hardware Testing Fund (Sponsor)
+    url: https://github.com/playboiammav/Parsnip/blob/main/SPONSOR.md
+    about: Optional support strictly for acquiring additional ARM Mali test devices (Dimensity CSF v10-v14, Exynos, Tensor, Kirin, Unisoc).

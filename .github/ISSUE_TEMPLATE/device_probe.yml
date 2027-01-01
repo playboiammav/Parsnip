@@ -1,0 +1,57 @@
+name: Device Compatibility & Probe Report
+description: Share a `parsnip-probe` hardware report and test results from your Mali device (especially Bifrost v6/v7, Exynos, Tensor, Kirin, Unisoc, or CSF v10-v14).
+title: "[Device Probe]: "
+labels: ["hardware-probe"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Hardware probe reports from real Mali devices directly help us verify and improve multi-SoC and CSF (`v10–v14`) support. Thank you!
+
+  - type: input
+    id: device
+    attributes:
+      label: Device, SoC & Mali GPU
+      placeholder: "e.g., Redmi K50 — Dimensity 8100 / Mali-G610 MC6"
+    validations:
+      required: true
+
+  - type: input
+    id: android
+    attributes:
+      label: Android Version & Kernel
+      placeholder: "e.g., Android 15 — Kernel 5.15"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: result
+    attributes:
+      label: Overall Result
+      options:
+        - Works Great
+        - Partial / Visual Glitches
+        - Fails to Boot / Blackscreen
+    validations:
+      required: true
+
+  - type: textarea
+    id: probe_output
+    attributes:
+      label: "`parsnip-probe` Output"
+      description: Paste the full output of `parsnip-probe` (and optionally `parsnip-probe --dx-report` or `parsnip-probe --json`).
+      render: markdown
+    validations:
+      required: true
+
+  - type: textarea
+    id: tested_apps
+    attributes:
+      label: Tested Emulators / Apps / Games
+      description: List which emulators, games, or Termux apps (`llama.cpp`, `Zink`, `mpv`, `Winlator`, `ARMSX2`, etc.) you tested and any `parsnip_env.txt` overrides used.
+      placeholder: |
+        - Winlator + DXVK 2.6: ...
+        - ARMSX2: ...
+        - Termux (`parsnip-run vulkaninfo`): ...
+    validations:
+      required: false

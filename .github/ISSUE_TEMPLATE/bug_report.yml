@@ -1,0 +1,89 @@
+name: Bug / Crash Report
+description: Report a crash, blackscreen, rendering glitch, or regression on a Mali device.
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please fill in the fields below so we can reproduce and fix the issue quickly.
+        If possible, attach output from `parsnip-probe` / `parsnip-probe --dx-report` or enable `log=1` in `parsnip_env.txt`.
+
+  - type: dropdown
+    id: package
+    attributes:
+      label: Parsnip Release & Package
+      description: Select the exact release and package you tested.
+      options:
+        - v14.0-r16 Adrenotools
+        - v14.0-r16 ARMSX2
+        - v14.0-r16 Termux
+        - v14.0-r16 Magisk System-Wide
+        - Older / Custom Build
+    validations:
+      required: true
+
+  - type: input
+    id: device
+    attributes:
+      label: Device, SoC & Mali GPU
+      description: Exact phone/tablet model, SoC, and Mali GPU.
+      placeholder: "e.g., Samsung Galaxy A16 4G — Helio G99 / Mali-G57 MC2"
+    validations:
+      required: true
+
+  - type: input
+    id: android_kernel
+    attributes:
+      label: Android Version & Kernel
+      description: Android OS version and Linux kernel version (from Settings or `uname -r`).
+      placeholder: "e.g., Android 15 — Kernel 6.12"
+    validations:
+      required: true
+
+  - type: input
+    id: app_game
+    attributes:
+      label: App / Emulator / Game
+      description: Name and version of the emulator, wrapper, DXVK/vkd3d-proton, or game/app.
+      placeholder: "e.g., Winlator Cmod + DXVK 2.6 — GTA V"
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: What happened & Steps to reproduce
+      description: Describe the crash, glitch, or unexpected behavior and the exact steps to trigger it.
+      placeholder: |
+        1. Loaded Parsnip v14.0-r16 in ...
+        2. Launched ...
+        3. Observed ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: probe_output
+    attributes:
+      label: "`parsnip-probe` Output (Recommended)"
+      description: Run `parsnip-probe` or `parsnip-probe --dx-report` and paste the output here.
+      render: markdown
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: "`parsnip_env.txt` & `parsnip_log.txt` Snippet"
+      description: Paste your `parsnip_env.txt` settings and relevant lines from `/sdcard/Download/parsnip_log.txt` (enable `log=1` in `parsnip_env.txt`).
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Pre-Submission Checks
+      options:
+        - label: I checked `docs/DIRECTX_SUPPORT.md` and `README.md` settings (e.g., `BCn = none` in Winlator Wrapper, and tried `profile=compat`).
+          required: true

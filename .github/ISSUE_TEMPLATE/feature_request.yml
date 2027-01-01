@@ -1,0 +1,29 @@
+name: Feature or Compatibility Request
+description: Request support for a specific Vulkan extension, emulator compatibility fix, or Mali SoC quirk.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: input
+    id: target
+    attributes:
+      label: Target App / Emulator / Game
+      placeholder: "e.g., Eden / Winlator + vkd3d-proton / Godot 4 / llama.cpp"
+    validations:
+      required: true
+
+  - type: input
+    id: capability
+    attributes:
+      label: Missing Vulkan Extension or Capability
+      description: Name the exact Vulkan extension, feature bit, or driver behavior needed.
+      placeholder: "e.g., VK_KHR_draw_indirect_count or specific format/swizzle support"
+    validations:
+      required: true
+
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Why this helps Mali users
+      description: Explain what workloads or games this unlocks and include any relevant error messages or upstream Mesa references.
+    validations:
+      required: true
