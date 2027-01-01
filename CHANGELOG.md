@@ -4,6 +4,12 @@ All notable changes to **Parsnip** are documented here in reverse-chronological 
 
 ---
 
+## `v0.1.0-alpha.3` (Experimental Alpha)
+- **Fixed** black-screen output on `vkCmdBlitImage` / `vkCmdBlitImage2` (affecting Android swapchain presentation in Eden and other emulators on `v9` JM where `vk_meta_blit_image2` emitted zero fragments): `panvk_bcn_builtin.c` now tracks `RGBA8`/`BGRA8` (`UNORM`/`SRGB`) images with `TRANSFER_SRC`/`TRANSFER_DST` usage and routes color blits across all Mali architectures (`v6–v14`, JM + CSF) through the GPU compute blit pipeline (`bcn_blit.comp`).
+- **Fixed** descriptor type mismatch (`SAMPLED_IMAGE` -> `STORAGE_IMAGE`) in `ensure_blit_pipeline()` / `dispatch_bcn_blit()`, added flipped/negative `dstOffsets` handling, a 128-slot round-robin blit descriptor ring (eliminating descriptor pool exhaustion across long sessions), and a 256-entry per-device `VkImageView` cache cleaned up on `vkDestroyImage` / `vkDestroyDevice`.
+- **Fixed** `MALLOC_VERTEX_JOB.PRIMITIVE` packing in `jm/panvk_vX_cmd_draw.c` (`v9`) to set `layer_index_enable`, `point_size_array_format`, `primitive_index_enable`, and `primitive_index_override`.
+- **Added** `tests/test_alpha3_live_swapchain_render.c` (real Android Gralloc `AHardwareBuffer` 3-pass render + `vkCmdBlitImage` + 300-frame benchmark: **190.3 FPS**, `5.254 ms/frame`, `100.0%` non-black, `0` Mali kernel faults).
+
 ## `v0.1.0-alpha.2` (Pre-release)
 - **Fixed** `KBASE_SEQ_RING` (`2048`) wraparound in `kbase_kmod.c` that caused repeated `8.0s` watchdog stalls (`PARSNIP_WATCHDOG_MS=8000`) once total submits exceeded `2048`; widened ring to `16384` and added a monotonic `g_completed_watermark`.
 - **Fixed** `VK_EXT_memory_budget` (`panvk_physical_device.c`) and `parsnip_stats.txt` (`kbase_kmod.c`) underreporting VRAM budget on Android devices with cached background apps; expanded `kbase_bo_pool` to 22 POT + 1.5x half-step buckets (`4 KiB`–`8 MiB`) with VMA liveness re-check on hit.

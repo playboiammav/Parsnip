@@ -1,0 +1,2303 @@
+diff --git a/src/panfrost/lib/kmod/meson.build b/src/panfrost/lib/kmod/meson.build
+index 20ee6db..2b830ed 100644
+--- a/src/panfrost/lib/kmod/meson.build
++++ b/src/panfrost/lib/kmod/meson.build
+@@ -5,6 +5,7 @@ libpankmod_lib_args = [no_override_init_args]
+ libpankmod_lib_link_with = []
+ libpankmod_lib_inc = []
+ libpankmod_lib_code = [
++  'kbase_kmod.c',
+   'pan_kmod.c',
+   'panfrost_kmod.c',
+   'panthor_kmod.c',
+diff --git a/src/panfrost/lib/kmod/pan_kmod.c b/src/panfrost/lib/kmod/pan_kmod.c
+index 141bb49..354da4b 100644
+--- a/src/panfrost/lib/kmod/pan_kmod.c
++++ b/src/panfrost/lib/kmod/pan_kmod.c
+@@ -12,6 +12,7 @@
+ #include "pan_kmod.h"
+ #include "pan_kmod_backend.h"
+ 
++extern const struct pan_kmod_ops kbase_kmod_ops;
+ extern const struct pan_kmod_ops panfrost_kmod_ops;
+ extern const struct pan_kmod_ops panthor_kmod_ops;
+ #ifdef HAVE_PANFROST_VDRM
+@@ -23,6 +24,10 @@ static const struct backend {
+    const char *name;
+    const struct pan_kmod_ops *ops;
+ } backends[] = {
++   {
++      "kbase",
++      &kbase_kmod_ops,
++   },
+    {
+       "panfrost",
+       &panfrost_kmod_ops,
+diff --git a/src/panfrost/lib/kmod/pan_kmod.h b/src/panfrost/lib/kmod/pan_kmod.h
+index e63c7c6..13ad513 100644
+--- a/src/panfrost/lib/kmod/pan_kmod.h
++++ b/src/panfrost/lib/kmod/pan_kmod.h
+@@ -631,10 +631,15 @@ struct pan_kmod_dev {
+    void *user_priv;
+ };
+ 
++int pan_kmod_kbase_ioctl(int fd, unsigned long op, void *arg);
++bool pan_kmod_is_kbase_fd(int fd);
++struct pan_kmod_bo *pan_kmod_kbase_alloc_dmabuf_bo(struct pan_kmod_dev *dev,
++                                                   size_t size);
++
+ #define pan_kmod_ioctl(fd, op, arg)                                          \
+    ({                                                                        \
+       PAN_TRACE_SCOPE(PAN_TRACE_LIB_KMOD, "pan_kmod_ioctl op=" #op);         \
+-      drmIoctl(fd, op, arg);                                                 \
++      pan_kmod_kbase_ioctl(fd, op, arg);                                     \
+    })
+ 
+ struct pan_kmod_dev *
+diff --git a/src/panfrost/lib/kmod/panthor_kmod.c b/src/panfrost/lib/kmod/panthor_kmod.c
+index b54818b..3f506bc 100644
+--- a/src/panfrost/lib/kmod/panthor_kmod.c
++++ b/src/panfrost/lib/kmod/panthor_kmod.c
+@@ -781,6 +781,8 @@ int
+ panthor_kmod_bo_attach_sync_point(struct pan_kmod_bo *bo, uint32_t sync_handle,
+                                   uint64_t sync_point, bool written)
+ {
++   if (bo->dev->ops != &panthor_kmod_ops)
++      return 0;
+    struct panthor_kmod_bo *panthor_bo =
+       container_of(bo, struct panthor_kmod_bo, base);
+    struct panthor_kmod_vm *panthor_vm =
+@@ -857,6 +859,11 @@ int
+ panthor_kmod_bo_get_sync_point(struct pan_kmod_bo *bo, uint32_t *sync_handle,
+                                uint64_t *sync_point, bool for_read_only_access)
+ {
++   if (bo->dev->ops != &panthor_kmod_ops) {
++      if (sync_handle) *sync_handle = 0;
++      if (sync_point) *sync_point = 0;
++      return 0;
++   }
+    struct panthor_kmod_bo *panthor_bo =
+       container_of(bo, struct panthor_kmod_bo, base);
+    bool shared =
+@@ -1391,6 +1398,8 @@ panthor_kmod_vm_query_state(struct pan_kmod_vm *vm)
+ uint32_t
+ panthor_kmod_vm_sync_handle(struct pan_kmod_vm *vm)
+ {
++   if (vm->dev->ops != &panthor_kmod_ops)
++      return 0;
+    struct panthor_kmod_vm *panthor_vm =
+       container_of(vm, struct panthor_kmod_vm, base);
+ 
+@@ -1401,6 +1410,8 @@ panthor_kmod_vm_sync_handle(struct pan_kmod_vm *vm)
+ uint64_t
+ panthor_kmod_vm_sync_lock(struct pan_kmod_vm *vm)
+ {
++   if (vm->dev->ops != &panthor_kmod_ops)
++      return 0;
+    struct panthor_kmod_vm *panthor_vm =
+       container_of(vm, struct panthor_kmod_vm, base);
+ 
+@@ -1413,6 +1424,8 @@ panthor_kmod_vm_sync_lock(struct pan_kmod_vm *vm)
+ void
+ panthor_kmod_vm_sync_unlock(struct pan_kmod_vm *vm, uint64_t new_sync_point)
+ {
++   if (vm->dev->ops != &panthor_kmod_ops)
++      return;
+    struct panthor_kmod_vm *panthor_vm =
+       container_of(vm, struct panthor_kmod_vm, base);
+ 
+@@ -1432,6 +1445,8 @@ panthor_kmod_vm_sync_unlock(struct pan_kmod_vm *vm, uint64_t new_sync_point)
+ uint32_t
+ panthor_kmod_get_flush_id(const struct pan_kmod_dev *dev)
+ {
++   if (dev->ops != &panthor_kmod_ops)
++      return 1;
+    struct panthor_kmod_dev *panthor_dev =
+       container_of(dev, struct panthor_kmod_dev, base);
+ 
+@@ -1441,6 +1456,16 @@ panthor_kmod_get_flush_id(const struct pan_kmod_dev *dev)
+ const struct drm_panthor_csif_info *
+ panthor_kmod_get_csif_props(const struct pan_kmod_dev *dev)
+ {
++   if (dev->ops != &panthor_kmod_ops) {
++      static const struct drm_panthor_csif_info kbase_csif_defaults = {
++         .csg_slot_count = 8,
++         .cs_slot_count = 8,
++         .cs_reg_count = 96,
++         .scoreboard_slot_count = 8,
++         .unpreserved_cs_reg_count = 4,
++      };
++      return &kbase_csif_defaults;
++   }
+    struct panthor_kmod_dev *panthor_dev =
+       container_of(dev, struct panthor_kmod_dev, base);
+ 
+diff --git a/src/panfrost/libpan/draw_helper.cl b/src/panfrost/libpan/draw_helper.cl
+index 0c18596..fc11f2b 100644
+--- a/src/panfrost/libpan/draw_helper.cl
++++ b/src/panfrost/libpan/draw_helper.cl
+@@ -631,4 +631,108 @@ panlib_draw_index_minmax_search_helper(global uint8_t *index_buffer_ptr,
+    atomic_fetch_min(min_ptr, local_min);
+    atomic_fetch_max(max_ptr, local_max);
+ }
++#elif PAN_ARCH == 9
++
++KERNEL(1)
++panlib_v9_draw_indirect(constant VkDrawIndirectCommand *cmd,
++                        global uint8_t *job,
++                        global uint32_t *first_vertex_sysval,
++                        global uint32_t *base_instance_sysval)
++{
++   const uint32_t vertex_count = cmd->vertexCount;
++   const uint32_t instance_count = cmd->instanceCount;
++   const uint32_t first_vertex = cmd->firstVertex;
++   const uint32_t first_instance = cmd->firstInstance;
++
++   const bool is_no_op = vertex_count == 0 || instance_count == 0;
++   struct mali_job_header_packed job_header;
++   pan_pack(&job_header, JOB_HEADER, cfg) {
++      cfg.type = is_no_op ? MALI_JOB_TYPE_NULL : MALI_JOB_TYPE_MALLOC_VERTEX;
++   }
++   pan_merge((global struct mali_job_header_packed *)job, &job_header, JOB_HEADER);
++
++   if (is_no_op)
++      return;
++
++   global struct mali_primitive_packed *prim =
++      (global struct mali_primitive_packed *)(job + pan_section_offset(
++                                                       MALLOC_VERTEX_JOB,
++                                                       PRIMITIVE));
++   pan_unpack(prim, PRIMITIVE, unpacked_prim);
++   pan_pack(prim, PRIMITIVE, cfg) {
++      memcpy(&cfg, &unpacked_prim, sizeof(cfg));
++      cfg.index_count = vertex_count;
++      cfg.base_vertex_offset = (int32_t)first_vertex;
++   }
++
++   global struct mali_count_packed *inst =
++      (global struct mali_count_packed *)(job + pan_section_offset(
++                                                   MALLOC_VERTEX_JOB,
++                                                   INSTANCE_COUNT));
++   pan_pack(inst, COUNT, cfg) {
++      cfg.count = instance_count;
++   }
++
++   if (first_vertex_sysval)
++      *first_vertex_sysval = first_vertex;
++   if (base_instance_sysval)
++      *base_instance_sysval = first_instance;
++}
++
++KERNEL(1)
++panlib_v9_draw_indexed_indirect(constant VkDrawIndexedIndirectCommand *cmd,
++                                uint64_t ib_dev_addr,
++                                uint32_t index_size,
++                                global uint8_t *job,
++                                global uint32_t *first_vertex_sysval,
++                                global uint32_t *base_instance_sysval)
++{
++   const uint32_t index_count = cmd->indexCount;
++   const uint32_t instance_count = cmd->instanceCount;
++   const uint32_t first_index = cmd->firstIndex;
++   const int32_t vertex_offset = cmd->vertexOffset;
++   const uint32_t first_instance = cmd->firstInstance;
++
++   const bool is_no_op = index_count == 0 || instance_count == 0;
++   struct mali_job_header_packed job_header;
++   pan_pack(&job_header, JOB_HEADER, cfg) {
++      cfg.type = is_no_op ? MALI_JOB_TYPE_NULL : MALI_JOB_TYPE_MALLOC_VERTEX;
++   }
++   pan_merge((global struct mali_job_header_packed *)job, &job_header, JOB_HEADER);
++
++   if (is_no_op)
++      return;
++
++   global struct mali_primitive_packed *prim =
++      (global struct mali_primitive_packed *)(job + pan_section_offset(
++                                                       MALLOC_VERTEX_JOB,
++                                                       PRIMITIVE));
++   pan_unpack(prim, PRIMITIVE, unpacked_prim);
++   pan_pack(prim, PRIMITIVE, cfg) {
++      memcpy(&cfg, &unpacked_prim, sizeof(cfg));
++      cfg.index_count = index_count;
++      cfg.base_vertex_offset = vertex_offset;
++   }
++
++   global struct mali_count_packed *inst =
++      (global struct mali_count_packed *)(job + pan_section_offset(
++                                                   MALLOC_VERTEX_JOB,
++                                                   INSTANCE_COUNT));
++   pan_pack(inst, COUNT, cfg) {
++      cfg.count = instance_count;
++   }
++
++   global struct mali_indices_packed *indices =
++      (global struct mali_indices_packed *)(job + pan_section_offset(
++                                                     MALLOC_VERTEX_JOB,
++                                                     INDICES));
++   pan_pack(indices, INDICES, cfg) {
++      cfg.address = ib_dev_addr + (uint64_t)first_index * index_size;
++   }
++
++   if (first_vertex_sysval)
++      *first_vertex_sysval = (uint32_t)vertex_offset;
++   if (base_instance_sysval)
++      *base_instance_sysval = first_instance;
++}
+ #endif
+diff --git a/src/panfrost/model/pan_model.c b/src/panfrost/model/pan_model.c
+index f59c422..445d19f 100644
+--- a/src/panfrost/model/pan_model.c
++++ b/src/panfrost/model/pan_model.c
+@@ -86,10 +86,16 @@ const struct pan_model pan_model_list[] = {
+    BIFROST_MODEL(PAN_PROD_ID(7, 2, 2),    "G52",    "G52", MODEL_ANISO(ALL),  MODEL_TB_SIZES(16384,  8192), MODEL_RATES(2, 2, 24)),
+    BIFROST_MODEL(PAN_PROD_ID(7, 4, 2),    "G52 r1", "G52", MODEL_ANISO(ALL),  MODEL_TB_SIZES( 8192,  8192), MODEL_RATES(2, 2, 24)),
+ 
++   VALHALL_MODEL(PAN_PROD_ID(9, 0, 0), 0, "G77",    "G77", MODEL_ANISO(ALL),  MODEL_TB_SIZES(16384,  8192),
++                                              MODEL_RATES_X(2, 4, 8,  32,  32, 8)),
+    VALHALL_MODEL(PAN_PROD_ID(9, 0, 1), 0, "G57",    "G77", MODEL_ANISO(ALL),  MODEL_TB_SIZES(16384,  8192),
+                                               MODEL_RATES_X(2, 4, 8,  32,  32, 8)),
+    VALHALL_MODEL(PAN_PROD_ID(9, 0, 3), 0, "G57",    "G77", MODEL_ANISO(ALL),  MODEL_TB_SIZES(16384,  8192),
+                                               MODEL_RATES_X(2, 4, 8,  32,  32, 8)),
++   VALHALL_MODEL(PAN_PROD_ID(9, 2, 1), 0, "G78",    "G78", MODEL_ANISO(ALL),  MODEL_TB_SIZES(16384,  8192),
++                                              MODEL_RATES_X(2, 4, 8,  32,  32, 8)),
++   VALHALL_MODEL(PAN_PROD_ID(9, 2, 2), 0, "G78AE",  "G78", MODEL_ANISO(ALL),  MODEL_TB_SIZES(16384,  8192),
++                                              MODEL_RATES_X(2, 4, 8,  32,  32, 8)),
+    VALHALL_MODEL(PAN_PROD_ID(9, 2, 4), 0, "G68",    "G78", MODEL_ANISO(ALL),  MODEL_TB_SIZES(16384,  8192),
+                                               MODEL_RATES_X(2, 4, 8,  32,  32, 8)),
+    VALHALL_MODEL(PAN_PROD_ID(10, 8, 2), 0, "G710",   "G710", MODEL_ANISO(ALL),  MODEL_TB_SIZES(32768, 16384),
+@@ -179,5 +185,17 @@ pan_get_model(uint64_t gpu_id, uint32_t gpu_variant,
+          return &pan_model_list[i];
+    }
+ 
++   /* Safe Generic Architecture Fallback (Parsnip v8.0):
++    * Never return NULL for an unlisted Mali v6-v14 gpu_id (e.g. G78 0x9202 or
++    * OEM-custom product IDs); fall back to the first matching arch_major row. */
++   unsigned arch = pan_arch(gpu_id);
++   if (arch >= 6 && arch <= 14) {
++      for (unsigned i = 0; i < ARRAY_SIZE(pan_model_list); ++i) {
++         if (pan_arch((uint64_t)pan_model_list[i].gpu_prod_id << 16) == arch &&
++             pan_model_list[i].required_gpu_features == 0)
++            return &pan_model_list[i];
++      }
++   }
++
+    return NULL;
+ }
+diff --git a/src/panfrost/vulkan/csf/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/csf/panvk_vX_cmd_draw.c
+index 823b37d..54dedcf 100644
+--- a/src/panfrost/vulkan/csf/panvk_vX_cmd_draw.c
++++ b/src/panfrost/vulkan/csf/panvk_vX_cmd_draw.c
+@@ -596,6 +596,8 @@ emit_varying_descs(const struct panvk_cmd_buffer *cmdbuf,
+    const struct panvk_shader_variant *vs = get_hw_vs(cmdbuf);
+    const struct panvk_shader_variant *fs =
+       panvk_shader_only_variant(get_fs(cmdbuf));
++   if (!vs || !fs)
++      return;
+ 
+    const struct pan_varying_layout *vs_layout = &vs->info.varyings.formats;
+    const struct pan_varying_layout *fs_format = &fs->info.varyings.formats;
+@@ -641,6 +643,8 @@ emit_varying_descs(const struct panvk_cmd_buffer *cmdbuf,
+ static VkResult
+ prepare_fs_driver_set(struct panvk_cmd_buffer *cmdbuf)
+ {
++   if (!cmdbuf->state.gfx.fs.shader)
++      return VK_SUCCESS;
+    const struct panvk_shader_desc_info *fs_desc_info =
+       &cmdbuf->state.gfx.fs.shader->desc_info;
+    struct panvk_shader_desc_state *fs_desc_state = &cmdbuf->state.gfx.fs.desc;
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
+index 634e828..e3b9d5c 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
+@@ -68,8 +68,13 @@ cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
+    VkResult result;
+ 
+    /* If there's no compute shader, we can skip the dispatch. */
++#if PAN_ARCH >= 9
++   if (!panvk_priv_mem_check_alloc(cs->spd))
++      return;
++#else
+    if (!panvk_priv_mem_check_alloc(cs->rsd))
+       return;
++#endif
+ 
+    panvk_per_arch(cmd_close_batch)(cmdbuf);
+    struct panvk_batch *batch = panvk_per_arch(cmd_open_batch)(cmdbuf);
+@@ -96,6 +101,26 @@ cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
+ 
+    if (compute_state_dirty(cmdbuf, CS) ||
+        compute_state_dirty(cmdbuf, DESC_STATE)) {
++#if PAN_ARCH >= 9
++      uint32_t desc_count = cs_desc_info->dyn_bufs.count + 1;
++      struct pan_ptr driver_set = panvk_cmd_alloc_dev_mem(
++         cmdbuf, desc, desc_count * PANVK_DESCRIPTOR_SIZE, PANVK_DESCRIPTOR_SIZE);
++      if (!driver_set.gpu)
++         return;
++      struct panvk_opaque_desc *descs = driver_set.cpu;
++      pan_cast_and_pack(&descs[0], SAMPLER, cfg) {
++         cfg.clamp_integer_array_indices = false;
++      }
++      panvk_per_arch(cmd_fill_dyn_bufs)(desc_state, cs_desc_info,
++                                        (struct mali_buffer_packed *)(&descs[1]));
++      cs_desc_state->driver_set.dev_addr = driver_set.gpu;
++      cs_desc_state->driver_set.size = desc_count * PANVK_DESCRIPTOR_SIZE;
++
++      result = panvk_per_arch(cmd_prepare_shader_res_table)(
++         cmdbuf, desc_state, cs_desc_info, cs_desc_state, 1);
++      if (result != VK_SUCCESS)
++         return;
++#else
+       result = panvk_per_arch(cmd_prepare_shader_desc_tables)(
+          cmdbuf, desc_state, cs_desc_info, true, cs_desc_state);
+       if (result != VK_SUCCESS)
+@@ -114,6 +139,7 @@ cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
+ 
+       if (copy_desc_job.cpu)
+          util_dynarray_append(&batch->jobs, copy_desc_job.cpu);
++#endif
+    }
+ 
+    panvk_per_arch(cmd_prepare_dispatch_sysvals)(cmdbuf, info);
+@@ -131,6 +157,24 @@ cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
+ 
+    util_dynarray_append(&batch->jobs, job.cpu);
+ 
++#if PAN_ARCH >= 9
++   pan_section_pack(job.cpu, COMPUTE_JOB, PAYLOAD, cfg) {
++      cfg.workgroup_size_x = cs->cs.local_size.x;
++      cfg.workgroup_size_y = cs->cs.local_size.y;
++      cfg.workgroup_size_z = cs->cs.local_size.z;
++      cfg.workgroup_count_x = wg_count.x;
++      cfg.workgroup_count_y = wg_count.y;
++      cfg.workgroup_count_z = wg_count.z;
++      cfg.offset_x = info->wg_base.x * cs->cs.local_size.x;
++      cfg.offset_y = info->wg_base.y * cs->cs.local_size.y;
++      cfg.offset_z = info->wg_base.z * cs->cs.local_size.z;
++      cfg.compute.resources = cs_desc_state->res_table;
++      cfg.compute.shader = panvk_priv_mem_dev_addr(cs->spd);
++      cfg.compute.thread_storage = tsd;
++      cfg.compute.fau = cmdbuf->state.compute.push_uniforms;
++      cfg.compute.fau_count = cs->fau.total_count;
++   }
++#else
+    if (!indirect) {
+       pan_pack_work_groups_compute(
+          pan_section_ptr(job.cpu, COMPUTE_JOB, INVOCATION), wg_count.x,
+@@ -155,6 +199,7 @@ cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
+       cfg.textures = cs_desc_state->tables[PANVK_BIFROST_DESC_TABLE_TEXTURE];
+       cfg.samplers = cs_desc_state->tables[PANVK_BIFROST_DESC_TABLE_SAMPLER];
+    }
++#endif
+ 
+    unsigned indirect_dep = 0;
+    if (indirect) {
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+index 0d2dcc9..689d8a5 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+@@ -41,6 +41,8 @@
+ #include "vk_meta.h"
+ #include "vk_pipeline_layout.h"
+ 
++#if PAN_ARCH < 9
++
+ struct panvk_draw_data {
+    struct panvk_draw_info info;
+    unsigned vertex_range;
+@@ -270,7 +272,7 @@ panvk_draw_prepare_fs_rsd(struct panvk_cmd_buffer *cmdbuf,
+    struct mali_blend_packed *bds = ptr.cpu + pan_size(RENDERER_STATE);
+    struct panvk_blend_info *binfo = &cmdbuf->state.gfx.cb.info;
+ 
+-   uint64_t fs_code = panvk_shader_variant_get_dev_addr(fs);
++   uint64_t fs_code = fs ? panvk_shader_variant_get_dev_addr(fs) : 0;
+ 
+    if (fs_info != NULL) {
+       panvk_per_arch(blend_emit_descs)(cmdbuf, bds);
+@@ -1861,6 +1863,549 @@ panvk_per_arch(CmdDrawIndexedIndirect)(VkCommandBuffer commandBuffer,
+    panvk_cmd_draw_indirect(cmdbuf, &draw);
+ }
+ 
++#else /* PAN_ARCH >= 9: Valhall JM MALLOC_VERTEX_JOB draw path */
++
++static void
++v9_emit_vs_attrib(struct panvk_cmd_buffer *cmdbuf, unsigned attrib_idx,
++                  uint32_t vb_desc_offset, struct mali_attribute_packed *desc)
++{
++   const struct vk_dynamic_graphics_state *dyns =
++      &cmdbuf->vk.dynamic_graphics_state;
++   const struct vk_vertex_input_state *vi = dyns->vi;
++   const struct vk_vertex_attribute_state *attrib_info =
++      &vi->attributes[attrib_idx];
++   const struct vk_vertex_binding_state *buf_info =
++      &vi->bindings[attrib_info->binding];
++   const uint32_t stride = dyns->vi_binding_strides[attrib_info->binding];
++   bool per_instance = buf_info->input_rate == VK_VERTEX_INPUT_RATE_INSTANCE;
++   enum pipe_format f = vk_format_to_pipe_format(attrib_info->format);
++   unsigned buf_idx = vb_desc_offset + attrib_info->binding;
++
++   pan_pack(desc, ATTRIBUTE, cfg) {
++      cfg.offset = attrib_info->offset;
++      cfg.format = GENX(pan_format_from_pipe_format)(f)->hw;
++      cfg.table = 0;
++      cfg.buffer_index = buf_idx;
++      cfg.stride = stride;
++      if (!per_instance) {
++         cfg.attribute_type = MALI_ATTRIBUTE_TYPE_1D;
++         cfg.frequency = MALI_ATTRIBUTE_FREQUENCY_VERTEX;
++         cfg.offset_enable = true;
++      } else if (buf_info->divisor == 1) {
++         cfg.attribute_type = MALI_ATTRIBUTE_TYPE_1D;
++         cfg.frequency = MALI_ATTRIBUTE_FREQUENCY_INSTANCE;
++      } else if (buf_info->divisor == 0) {
++         cfg.attribute_type = MALI_ATTRIBUTE_TYPE_1D;
++         cfg.frequency = MALI_ATTRIBUTE_FREQUENCY_INSTANCE;
++         cfg.stride = 0;
++      } else if (util_is_power_of_two_or_zero(buf_info->divisor)) {
++         cfg.attribute_type = MALI_ATTRIBUTE_TYPE_1D_POT_DIVISOR;
++         cfg.frequency = MALI_ATTRIBUTE_FREQUENCY_INSTANCE;
++         cfg.divisor_r = __builtin_ctz(buf_info->divisor);
++      } else {
++         cfg.attribute_type = MALI_ATTRIBUTE_TYPE_1D_NPOT_DIVISOR;
++         cfg.frequency = MALI_ATTRIBUTE_FREQUENCY_INSTANCE;
++         cfg.divisor_d = pan_compute_npot_divisor(
++            buf_info->divisor, &cfg.divisor_r, &cfg.divisor_e);
++      }
++   }
++}
++
++static VkResult
++v9_prepare_vs_driver_set(struct panvk_cmd_buffer *cmdbuf,
++                         const struct panvk_descriptor_state *desc_state,
++                         const struct panvk_shader_desc_info *desc_info,
++                         struct panvk_shader_desc_state *shader_desc_state)
++{
++   const struct vk_dynamic_graphics_state *dyns =
++      &cmdbuf->vk.dynamic_graphics_state;
++   const struct vk_vertex_input_state *vi = dyns->vi;
++
++   uint32_t vb_count = 0;
++   if (vi) {
++      u_foreach_bit(i, vi->attributes_valid)
++         vb_count = MAX2(vi->attributes[i].binding + 1, vb_count);
++   }
++
++   uint32_t vb_offset = desc_info->dyn_bufs.count + MAX_VS_ATTRIBS + 1;
++   uint32_t desc_count = vb_offset + vb_count;
++   struct pan_ptr driver_set = panvk_cmd_alloc_dev_mem(
++      cmdbuf, desc, desc_count * PANVK_DESCRIPTOR_SIZE, PANVK_DESCRIPTOR_SIZE);
++   if (!driver_set.gpu)
++      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++
++   struct panvk_opaque_desc *descs = driver_set.cpu;
++   for (uint32_t i = 0; i < MAX_VS_ATTRIBS; i++) {
++      if (vi && (vi->attributes_valid & BITFIELD_BIT(i))) {
++         v9_emit_vs_attrib(cmdbuf, i, vb_offset,
++                           (struct mali_attribute_packed *)(&descs[i]));
++      } else {
++         pan_cast_and_pack(&descs[i], ATTRIBUTE, cfg) {
++            cfg.table = 17;
++            cfg.format = (MALI_R16F << 12) | MALI_RGB_COMPONENT_ORDER_RGBA;
++         }
++      }
++   }
++
++   /* Dummy sampler always comes right after the vertex attribs. */
++   pan_cast_and_pack(&descs[MAX_VS_ATTRIBS], SAMPLER, cfg) {
++      cfg.clamp_integer_array_indices = false;
++   }
++
++   panvk_per_arch(cmd_fill_dyn_bufs)(
++      desc_state, desc_info,
++      (struct mali_buffer_packed *)(&descs[MAX_VS_ATTRIBS + 1]));
++
++   for (uint32_t i = 0; i < vb_count; i++) {
++      const struct panvk_attrib_buf *vb = &cmdbuf->state.gfx.vb.bufs[i];
++      const bool nulldesc = (vb->address == 0 && vb->size == 0);
++      if (vi && (vi->bindings_valid & BITFIELD_BIT(i)) && !nulldesc) {
++         pan_cast_and_pack(&descs[vb_offset + i], BUFFER, cfg) {
++            cfg.address = vb->address;
++            cfg.size = vb->size;
++         }
++      } else {
++         pan_cast_and_pack(&descs[vb_offset + i], NULL_DESCRIPTOR, cfg) {}
++      }
++   }
++
++   shader_desc_state->driver_set.dev_addr = driver_set.gpu;
++   shader_desc_state->driver_set.size = desc_count * PANVK_DESCRIPTOR_SIZE;
++   return VK_SUCCESS;
++}
++
++static VkResult
++v9_prepare_driver_set(struct panvk_cmd_buffer *cmdbuf,
++                      const struct panvk_descriptor_state *desc_state,
++                      const struct panvk_shader_desc_info *desc_info,
++                      struct panvk_shader_desc_state *shader_desc_state)
++{
++   uint32_t desc_count = desc_info->dyn_bufs.count + 1;
++   struct pan_ptr driver_set = panvk_cmd_alloc_dev_mem(
++      cmdbuf, desc, desc_count * PANVK_DESCRIPTOR_SIZE, PANVK_DESCRIPTOR_SIZE);
++   if (!driver_set.gpu)
++      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++
++   struct panvk_opaque_desc *descs = driver_set.cpu;
++   /* Dummy sampler always comes first (used by TEX_FETCH / txf). */
++   pan_cast_and_pack(&descs[0], SAMPLER, cfg) {
++      cfg.clamp_integer_array_indices = false;
++   }
++   panvk_per_arch(cmd_fill_dyn_bufs)(desc_state, desc_info,
++                                     (struct mali_buffer_packed *)(&descs[1]));
++   shader_desc_state->driver_set.dev_addr = driver_set.gpu;
++   shader_desc_state->driver_set.size = desc_count * PANVK_DESCRIPTOR_SIZE;
++   return VK_SUCCESS;
++}
++
++static void
++panvk_v9_cmd_draw_common(struct panvk_cmd_buffer *cmdbuf, uint32_t count,
++                         uint32_t instanceCount, uint32_t firstVertexOrIndex,
++                         int32_t vertexOffset, uint32_t firstInstance,
++                         bool indexed, uint64_t indirect_cmd_addr)
++{
++   struct panvk_cmd_graphics_state *gfx = &cmdbuf->state.gfx;
++   const struct panvk_shader *vs_shader = gfx->vs.shader;
++   const struct panvk_shader *fs_shader = gfx->fs.shader;
++
++   if (!vs_shader)
++      return;
++
++   if (!indirect_cmd_addr && (count == 0 || instanceCount == 0))
++      return;
++
++   if (cmdbuf->vk.dynamic_graphics_state.rs.rasterizer_discard_enable)
++      return;
++
++   if (indexed && gfx->ib.size == 0)
++      return;
++
++   const struct panvk_shader_variant *vs = panvk_hw_vs_variant(vs_shader);
++   const struct panvk_shader_variant *fs =
++      fs_shader ? panvk_shader_only_variant(fs_shader) : NULL;
++
++   if (!cmdbuf->cur_batch)
++      panvk_per_arch(cmd_open_batch)(cmdbuf);
++   struct panvk_batch *batch = cmdbuf->cur_batch;
++
++   VkResult result = VK_SUCCESS;
++   if (!batch->fb.desc.gpu) {
++      result = panvk_per_arch(cmd_alloc_fb_desc)(cmdbuf);
++      if (result != VK_SUCCESS)
++         return;
++   }
++
++   panvk_per_arch(cmd_select_tile_size)(cmdbuf);
++
++   result = panvk_per_arch(cmd_alloc_tls_desc)(cmdbuf, true);
++   if (result != VK_SUCCESS)
++      return;
++
++   result = panvk_per_arch(cmd_prepare_tiler_context)(cmdbuf, 0);
++   if (result != VK_SUCCESS)
++      return;
++
++   batch->tlsinfo.tls.size = MAX2(batch->tlsinfo.tls.size, vs->info.tls_size);
++   if (fs)
++      batch->tlsinfo.tls.size = MAX2(batch->tlsinfo.tls.size, fs->info.tls_size);
++
++   enum mesa_prim prim = panvk_get_client_prim(cmdbuf);
++   struct panvk_draw_info draw_info = {
++      .vertex.base = indexed ? vertexOffset : (int32_t)firstVertexOrIndex,
++      .vertex.count = count,
++      .instance.base = firstInstance,
++      .instance.count = instanceCount,
++      .prim = prim,
++   };
++   if (indexed) {
++      draw_info.index.index_size = gfx->ib.index_size;
++      draw_info.index.offset = firstVertexOrIndex;
++   }
++
++   gfx->desc_state.push_set.consumed = true;
++
++   result = v9_prepare_vs_driver_set(cmdbuf, &gfx->desc_state,
++                                     &vs_shader->desc_info, &gfx->vs.desc);
++   if (result != VK_SUCCESS)
++      return;
++   result = panvk_per_arch(cmd_prepare_shader_res_table)(
++      cmdbuf, &gfx->desc_state, &vs_shader->desc_info, &gfx->vs.desc, 1);
++   if (result != VK_SUCCESS)
++      return;
++
++   if (fs_shader) {
++      result = v9_prepare_driver_set(cmdbuf, &gfx->desc_state,
++                                     &fs_shader->desc_info, &gfx->fs.desc);
++      if (result != VK_SUCCESS)
++         return;
++      result = panvk_per_arch(cmd_prepare_shader_res_table)(
++         cmdbuf, &gfx->desc_state, &fs_shader->desc_info, &gfx->fs.desc, 1);
++      if (result != VK_SUCCESS)
++         return;
++   }
++
++   const struct pan_fb_layout *fb = &gfx->render.fb.layout;
++   uint32_t bd_count = MAX2(fb->rt_count, 1);
++   struct pan_ptr bds = panvk_cmd_alloc_desc_array(cmdbuf, bd_count, BLEND);
++   if (!bds.cpu)
++      return;
++   result = panvk_per_arch(blend_emit_descs)(cmdbuf, bds.cpu);
++   if (result != VK_SUCCESS)
++      return;
++
++   panvk_per_arch(cmd_prepare_draw_sysvals)(cmdbuf, &draw_info, fs);
++
++   struct pan_ptr vs_fau = {0}, fs_fau = {0};
++   result = panvk_per_arch(cmd_prepare_gfx_push_uniforms)(cmdbuf, vs, &vs_fau, 1);
++   if (result != VK_SUCCESS)
++      return;
++
++   if (fs) {
++      result = panvk_per_arch(cmd_prepare_gfx_push_uniforms)(cmdbuf, fs, &fs_fau, 1);
++      if (result != VK_SUCCESS)
++         return;
++   }
++
++   struct pan_ptr zsd = panvk_cmd_alloc_desc(cmdbuf, DEPTH_STENCIL);
++   if (!zsd.cpu)
++      return;
++   const struct vk_depth_stencil_state *ds = &cmdbuf->vk.dynamic_graphics_state.ds;
++   bool has_depth = cmdbuf->state.gfx.render.z_attachment.iview != NULL;
++   bool has_stencil = cmdbuf->state.gfx.render.s_attachment.iview != NULL;
++   bool depth_test = has_depth && ds->depth.test_enable;
++   bool depth_write = depth_test && ds->depth.write_enable;
++   bool stencil_test = has_stencil && ds->stencil.test_enable;
++   enum mali_func depth_func = MALI_FUNC_ALWAYS;
++   if (depth_test) {
++      switch (ds->depth.compare_op) {
++      case VK_COMPARE_OP_NEVER:            depth_func = MALI_FUNC_NEVER; break;
++      case VK_COMPARE_OP_LESS:             depth_func = MALI_FUNC_LESS; break;
++      case VK_COMPARE_OP_EQUAL:            depth_func = MALI_FUNC_EQUAL; break;
++      case VK_COMPARE_OP_LESS_OR_EQUAL:    depth_func = MALI_FUNC_LEQUAL; break;
++      case VK_COMPARE_OP_GREATER:          depth_func = MALI_FUNC_GREATER; break;
++      case VK_COMPARE_OP_NOT_EQUAL:        depth_func = MALI_FUNC_NOT_EQUAL; break;
++      case VK_COMPARE_OP_GREATER_OR_EQUAL: depth_func = MALI_FUNC_GEQUAL; break;
++      default:                             depth_func = MALI_FUNC_ALWAYS; break;
++      }
++   }
++   pan_cast_and_pack(zsd.cpu, DEPTH_STENCIL, cfg) {
++      cfg.front_compare_function = MALI_FUNC_ALWAYS;
++      cfg.front_stencil_fail = MALI_STENCIL_OP_KEEP;
++      cfg.front_depth_fail = MALI_STENCIL_OP_KEEP;
++      cfg.front_depth_pass = MALI_STENCIL_OP_KEEP;
++      cfg.back_compare_function = MALI_FUNC_ALWAYS;
++      cfg.back_stencil_fail = MALI_STENCIL_OP_KEEP;
++      cfg.back_depth_fail = MALI_STENCIL_OP_KEEP;
++      cfg.back_depth_pass = MALI_STENCIL_OP_KEEP;
++      cfg.depth_function = depth_func;
++      cfg.depth_cull_enable = false;
++      cfg.depth_write_enable = depth_write;
++      cfg.stencil_test_enable = stencil_test;
++   }
++
++   /* Scissor from dynamic state or framebuffer bounds */
++   uint32_t minx = 0, miny = 0;
++   uint32_t maxx = fb->width_px > 0 ? fb->width_px - 1 : 0;
++   uint32_t maxy = fb->height_px > 0 ? fb->height_px - 1 : 0;
++   const struct vk_viewport_state *vp = &cmdbuf->vk.dynamic_graphics_state.vp;
++   if (vp->scissor_count > 0) {
++      const VkRect2D *sc = &vp->scissors[0];
++      if (sc->extent.width == 0 || sc->extent.height == 0)
++         return;
++      if (sc->offset.x > 0) minx = (uint32_t)sc->offset.x;
++      if (sc->offset.y > 0) miny = (uint32_t)sc->offset.y;
++      if (minx > maxx || miny > maxy)
++         return;
++      uint64_t sc_maxx = (uint64_t)minx + (uint64_t)sc->extent.width - 1ULL;
++      uint64_t sc_maxy = (uint64_t)miny + (uint64_t)sc->extent.height - 1ULL;
++      if (sc_maxx < maxx) maxx = (uint32_t)sc_maxx;
++      if (sc_maxy < maxy) maxy = (uint32_t)sc_maxy;
++   }
++
++   bool has_var = fs != NULL && panvk_priv_mem_check_alloc(vs->spds.var);
++
++   struct pan_ptr job = panvk_cmd_alloc_desc(cmdbuf, MALLOC_VERTEX_JOB);
++   if (!job.gpu)
++      return;
++
++   enum mali_draw_mode draw_mode = MALI_DRAW_MODE_TRIANGLES;
++   switch (prim) {
++   case MESA_PRIM_POINTS: draw_mode = MALI_DRAW_MODE_POINTS; break;
++   case MESA_PRIM_LINES: draw_mode = MALI_DRAW_MODE_LINES; break;
++   case MESA_PRIM_LINE_STRIP: draw_mode = MALI_DRAW_MODE_LINE_STRIP; break;
++   case MESA_PRIM_TRIANGLES: draw_mode = MALI_DRAW_MODE_TRIANGLES; break;
++   case MESA_PRIM_TRIANGLE_STRIP: draw_mode = MALI_DRAW_MODE_TRIANGLE_STRIP; break;
++   case MESA_PRIM_TRIANGLE_FAN: draw_mode = MALI_DRAW_MODE_TRIANGLE_FAN; break;
++   default: draw_mode = MALI_DRAW_MODE_TRIANGLES; break;
++   }
++
++   enum mali_index_type idx_type = MALI_INDEX_TYPE_NONE;
++   uint64_t indices_addr = 0;
++   if (indexed) {
++      switch (gfx->ib.index_size) {
++      case 1: idx_type = MALI_INDEX_TYPE_UINT8; break;
++      case 2: idx_type = MALI_INDEX_TYPE_UINT16; break;
++      case 4: idx_type = MALI_INDEX_TYPE_UINT32; break;
++      default: idx_type = MALI_INDEX_TYPE_UINT16; break;
++      }
++      indices_addr = gfx->ib.dev_addr + (uint64_t)firstVertexOrIndex * gfx->ib.index_size;
++   }
++
++   bool writes_point_size =
++      vs->info.vs.writes_point_size && prim == MESA_PRIM_POINTS;
++   bool writes_layer = (vs->info.outputs_written & VARYING_BIT_LAYER) != 0;
++   bool writes_prim_id = (vs->info.outputs_written & VARYING_BIT_PRIMITIVE_ID) != 0;
++   bool fs_reads_prim_id = fs ? fs->info.fs.reads_primitive_id : false;
++
++   pan_section_pack(job.cpu, MALLOC_VERTEX_JOB, PRIMITIVE, cfg) {
++      cfg.draw_mode = draw_mode;
++      cfg.index_count = count;
++      cfg.index_type = idx_type;
++      cfg.base_vertex_offset = indexed ? vertexOffset : (int64_t)firstVertexOrIndex;
++      cfg.secondary_shader = has_var;
++      cfg.layer_index_enable = writes_layer;
++      cfg.point_size_array_format = writes_point_size
++         ? MALI_POINT_SIZE_ARRAY_FORMAT_FP16
++         : MALI_POINT_SIZE_ARRAY_FORMAT_NONE;
++      cfg.primitive_index_enable = fs_reads_prim_id;
++      cfg.primitive_index_override = writes_prim_id && fs_reads_prim_id;
++      cfg.low_depth_cull = false;
++      cfg.high_depth_cull = false;
++   }
++
++   pan_section_pack(job.cpu, MALLOC_VERTEX_JOB, INSTANCE_COUNT, cfg) {
++      cfg.count = instanceCount;
++   }
++
++   pan_section_pack(job.cpu, MALLOC_VERTEX_JOB, ALLOCATION, cfg) {
++      if (has_var) {
++         unsigned sz = vs->info.varyings.formats.generic_size_B;
++         cfg.vertex_packet_stride = sz + 16;
++         cfg.vertex_attribute_stride = sz;
++      } else {
++         cfg.vertex_packet_stride = 16;
++         cfg.vertex_attribute_stride = 0;
++      }
++   }
++
++   pan_section_pack(job.cpu, MALLOC_VERTEX_JOB, TILER, cfg) {
++      cfg.address = batch->tiler.ctx.valhall.desc;
++   }
++
++   pan_section_pack(job.cpu, MALLOC_VERTEX_JOB, SCISSOR, cfg) {
++      cfg.scissor_minimum_x = minx;
++      cfg.scissor_minimum_y = miny;
++      cfg.scissor_maximum_x = maxx;
++      cfg.scissor_maximum_y = maxy;
++   }
++
++   pan_section_pack(job.cpu, MALLOC_VERTEX_JOB, PRIMITIVE_SIZE, cfg) {
++      cfg.fixed_sized = 1.0f;
++   }
++
++   pan_section_pack(job.cpu, MALLOC_VERTEX_JOB, INDICES, cfg) {
++      cfg.address = indices_addr;
++   }
++
++   pan_section_pack(job.cpu, MALLOC_VERTEX_JOB, DRAW, cfg) {
++      cfg.vertex_array.packet = true;
++      if (vp->viewport_count > 0) {
++         float z0 = vp->viewports[0].minDepth;
++         float z1 = vp->viewports[0].maxDepth;
++         cfg.minimum_z = MIN2(z0, z1);
++         cfg.maximum_z = MAX2(z0, z1);
++      } else {
++         cfg.minimum_z = 0.0f;
++         cfg.maximum_z = 1.0f;
++      }
++      cfg.depth_stencil = zsd.gpu;
++      cfg.flags_1.sample_mask = 0xFFFF;
++      cfg.flags_0.front_face_ccw =
++         cmdbuf->vk.dynamic_graphics_state.rs.front_face == VK_FRONT_FACE_COUNTER_CLOCKWISE;
++      cfg.flags_0.cull_front_face =
++         (cmdbuf->vk.dynamic_graphics_state.rs.cull_mode & VK_CULL_MODE_FRONT_BIT) != 0;
++      cfg.flags_0.cull_back_face =
++         (cmdbuf->vk.dynamic_graphics_state.rs.cull_mode & VK_CULL_MODE_BACK_BIT) != 0;
++      cfg.flags_0.multisample_enable = fb->sample_count > 1;
++      cfg.flags_0.clean_fragment_write = true;
++      cfg.flags_0.pixel_kill_operation = MALI_PIXEL_KILL_FORCE_EARLY;
++      cfg.flags_0.zs_update_operation = MALI_PIXEL_KILL_FORCE_EARLY;
++      cfg.flags_0.allow_forward_pixel_to_kill = true;
++      cfg.flags_0.allow_forward_pixel_to_be_killed = true;
++
++      if (fs) {
++         cfg.blend = bds.gpu;
++         cfg.blend_count = bd_count;
++         cfg.flags_1.render_target_mask =
++            gfx->render.bound_attachments & MESA_VK_RP_ATTACHMENT_ANY_COLOR_BITS;
++         cfg.shader.resources = gfx->fs.desc.res_table;
++         cfg.shader.shader = panvk_priv_mem_dev_addr(fs->spd);
++         cfg.shader.thread_storage = batch->tls.gpu;
++         cfg.shader.fau = fs_fau.gpu;
++         cfg.shader.fau_count = fs->fau.total_count;
++      }
++   }
++
++   pan_section_pack(job.cpu, MALLOC_VERTEX_JOB, POSITION, cfg) {
++      cfg.resources = gfx->vs.desc.res_table;
++      cfg.shader = panvk_priv_mem_dev_addr(
++         prim == MESA_PRIM_POINTS ? vs->spds.pos_points : vs->spds.pos_triangles);
++      cfg.thread_storage = batch->tls.gpu;
++      cfg.fau = vs_fau.gpu;
++      cfg.fau_count = vs->fau.total_count;
++   }
++
++   pan_section_pack(job.cpu, MALLOC_VERTEX_JOB, VARYING, cfg) {
++      if (!has_var)
++         continue;
++      cfg.resources = gfx->vs.desc.res_table;
++      cfg.shader = panvk_priv_mem_dev_addr(vs->spds.var);
++      cfg.thread_storage = batch->tls.gpu;
++      cfg.fau = vs_fau.gpu;
++      cfg.fau_count = vs->fau.total_count;
++   }
++
++   bool indirect = indirect_cmd_addr != 0;
++   unsigned indirect_dep = 0;
++
++   if (indirect) {
++      uint64_t first_vertex_sysval = 0;
++      uint64_t base_instance_sysval = 0;
++      if (shader_uses_sysval(vs, graphics, vs.first_vertex)) {
++         first_vertex_sysval =
++            vs_fau.gpu +
++            shader_remapped_sysval_offset(
++               vs, sysval_offset(graphics, vs.first_vertex));
++      }
++      if (shader_uses_sysval(vs, graphics, vs.base_instance)) {
++         base_instance_sysval =
++            vs_fau.gpu +
++            shader_remapped_sysval_offset(
++               vs, sysval_offset(graphics, vs.base_instance));
++      }
++
++      struct panvk_precomp_ctx precomp_ctx = panvk_per_arch(precomp_cs)(cmdbuf);
++      if (indexed) {
++         panlib_v9_draw_indexed_indirect(
++            &precomp_ctx, panlib_1d(1), PANLIB_BARRIER_JM_SUPPRESS_PREFETCH,
++            indirect_cmd_addr, gfx->ib.dev_addr, gfx->ib.index_size, job.gpu,
++            first_vertex_sysval, base_instance_sysval);
++      } else {
++         panlib_v9_draw_indirect(
++            &precomp_ctx, panlib_1d(1), PANLIB_BARRIER_JM_SUPPRESS_PREFETCH,
++            indirect_cmd_addr, job.gpu,
++            first_vertex_sysval, base_instance_sysval);
++      }
++      indirect_dep = batch->vtc_jc.job_index;
++   }
++
++   util_dynarray_append(&batch->jobs, job.cpu);
++   unsigned job_idx = pan_jc_add_job(
++      &batch->vtc_jc,
++      indirect ? MALI_JOB_TYPE_NOT_STARTED : MALI_JOB_TYPE_MALLOC_VERTEX,
++      false, false, 0, indirect_dep, &job, false);
++   if (indirect) {
++      if (!batch->vtc_jc.first_tiler) {
++         batch->vtc_jc.first_tiler = (void *)job.cpu;
++         batch->vtc_jc.first_tiler_dep1 = 0;
++      }
++      batch->vtc_jc.tiler_dep = job_idx;
++   }
++}
++
++VKAPI_ATTR void VKAPI_CALL
++panvk_per_arch(CmdDraw)(VkCommandBuffer commandBuffer, uint32_t vertexCount,
++                        uint32_t instanceCount, uint32_t firstVertex,
++                        uint32_t firstInstance)
++{
++   VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
++   if (instanceCount == 0 || vertexCount == 0)
++      return;
++   panvk_v9_cmd_draw_common(cmdbuf, vertexCount, instanceCount, firstVertex, 0,
++                            firstInstance, false, 0);
++}
++
++VKAPI_ATTR void VKAPI_CALL
++panvk_per_arch(CmdDrawIndexed)(VkCommandBuffer commandBuffer,
++                               uint32_t indexCount, uint32_t instanceCount,
++                               uint32_t firstIndex, int32_t vertexOffset,
++                               uint32_t firstInstance)
++{
++   VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
++   if (instanceCount == 0 || indexCount == 0)
++      return;
++   panvk_v9_cmd_draw_common(cmdbuf, indexCount, instanceCount, firstIndex,
++                            vertexOffset, firstInstance, true, 0);
++}
++
++VKAPI_ATTR void VKAPI_CALL
++panvk_per_arch(CmdDrawIndirect)(VkCommandBuffer commandBuffer, VkBuffer _buffer,
++                                VkDeviceSize offset, uint32_t drawCount,
++                                uint32_t stride)
++{
++   VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
++   VK_FROM_HANDLE(panvk_buffer, buffer, _buffer);
++   for (uint32_t i = 0; i < drawCount; i++) {
++      uint64_t cmd_addr = panvk_buffer_gpu_ptr(buffer, offset + (uint64_t)i * stride);
++      panvk_v9_cmd_draw_common(cmdbuf, 1, 1, 0, 0, 0, false, cmd_addr);
++   }
++}
++
++VKAPI_ATTR void VKAPI_CALL
++panvk_per_arch(CmdDrawIndexedIndirect)(VkCommandBuffer commandBuffer,
++                                       VkBuffer _buffer, VkDeviceSize offset,
++                                       uint32_t drawCount, uint32_t stride)
++{
++   VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
++   VK_FROM_HANDLE(panvk_buffer, buffer, _buffer);
++   for (uint32_t i = 0; i < drawCount; i++) {
++      uint64_t cmd_addr = panvk_buffer_gpu_ptr(buffer, offset + (uint64_t)i * stride);
++      panvk_v9_cmd_draw_common(cmdbuf, 1, 1, 0, 0, 0, true, cmd_addr);
++   }
++}
++
++#endif /* PAN_ARCH < 9 */
++
+ VKAPI_ATTR void VKAPI_CALL
+ panvk_per_arch(CmdBeginRendering)(VkCommandBuffer commandBuffer,
+                                   const VkRenderingInfo *pRenderingInfo)
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_precomp.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_precomp.c
+index db44a82..64ddb81 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_precomp.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_precomp.c
+@@ -55,6 +55,28 @@ panvk_per_arch(dispatch_precomp)(struct panvk_precomp_ctx *ctx,
+    struct pan_ptr job = panvk_cmd_alloc_desc(cmdbuf, COMPUTE_JOB);
+    assert(job.gpu);
+ 
++   struct pan_compute_dim dim = {.x = grid.count[0],
++                                 .y = grid.count[1],
++                                 .z = grid.count[2]};
++   uint64_t tld =
++      panvk_per_arch(cmd_dispatch_prepare_tls)(cmdbuf, shader, &dim, false);
++   assert(tld);
++
++#if PAN_ARCH >= 9
++   pan_section_pack(job.cpu, COMPUTE_JOB, PAYLOAD, cfg) {
++      cfg.workgroup_size_x = shader->cs.local_size.x;
++      cfg.workgroup_size_y = shader->cs.local_size.y;
++      cfg.workgroup_size_z = shader->cs.local_size.z;
++      cfg.workgroup_count_x = grid.count[0];
++      cfg.workgroup_count_y = grid.count[1];
++      cfg.workgroup_count_z = grid.count[2];
++      cfg.compute.shader = panvk_priv_mem_dev_addr(shader->spd);
++      cfg.compute.thread_storage = tld;
++      cfg.compute.fau = push_uniforms.gpu;
++      cfg.compute.fau_count =
++         DIV_ROUND_UP(BIFROST_PRECOMPILED_KERNEL_SYSVALS_SIZE + data_size, 8);
++   }
++#else
+    pan_pack_work_groups_compute(
+       pan_section_ptr(job.cpu, COMPUTE_JOB, INVOCATION), grid.count[0],
+       grid.count[1], grid.count[2], shader->cs.local_size.x,
+@@ -66,18 +88,12 @@ panvk_per_arch(dispatch_precomp)(struct panvk_precomp_ctx *ctx,
+                            util_logbase2_ceil(shader->cs.local_size.z + 1);
+    }
+ 
+-   struct pan_compute_dim dim = {.x = grid.count[0],
+-                                 .y = grid.count[1],
+-                                 .z = grid.count[2]};
+-   uint64_t tld =
+-      panvk_per_arch(cmd_dispatch_prepare_tls)(cmdbuf, shader, &dim, false);
+-   assert(tld);
+-
+    pan_section_pack(job.cpu, COMPUTE_JOB, DRAW, cfg) {
+       cfg.state = panvk_priv_mem_dev_addr(shader->rsd),
+       cfg.push_uniforms = push_uniforms.gpu;
+       cfg.thread_storage = tld;
+    }
++#endif
+ 
+    util_dynarray_append(&batch->jobs, job.cpu);
+ 
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_query.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_query.c
+index e2d79e3..c5fb365 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_query.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_query.c
+@@ -121,10 +121,25 @@ panvk_per_arch(CmdWriteTimestamp2)(VkCommandBuffer commandBuffer,
+                                    VkPipelineStageFlags2 stage,
+                                    VkQueryPool queryPool, uint32_t query)
+ {
+-   UNUSED VK_FROM_HANDLE(panvk_cmd_buffer, cmd, commandBuffer);
+-   UNUSED VK_FROM_HANDLE(panvk_query_pool, pool, queryPool);
++   VK_FROM_HANDLE(panvk_cmd_buffer, cmd, commandBuffer);
++   VK_FROM_HANDLE(panvk_query_pool, pool, queryPool);
++
++   /* Close any active batch so preceding work completes before sampling */
++   if (cmd->cur_batch != NULL)
++      panvk_per_arch(cmd_close_batch)(cmd);
++
++   bool had_batch;
++   struct panvk_batch *batch = open_batch(cmd, &had_batch);
+ 
+-   panvk_stub();
++   uint64_t report_addr = panvk_query_report_dev_addr(pool, query);
++   uint64_t available_addr = panvk_query_available_dev_addr(pool, query);
++
++   panvk_emit_write_job(cmd, batch, MALI_WRITE_VALUE_TYPE_IMMEDIATE_64,
++                        report_addr, (uint64_t)os_time_get_nano());
++   panvk_emit_write_job(cmd, batch, MALI_WRITE_VALUE_TYPE_IMMEDIATE_32,
++                        available_addr, 1);
++
++   close_batch(cmd, had_batch);
+ }
+ 
+ VKAPI_ATTR void VKAPI_CALL
+diff --git a/src/panfrost/vulkan/meson.build b/src/panfrost/vulkan/meson.build
+index 568b7b5..b4f3441 100644
+--- a/src/panfrost/vulkan/meson.build
++++ b/src/panfrost/vulkan/meson.build
+@@ -86,7 +86,7 @@ fifthgen_archs = [12, 13, 14]
+ fifthgen_inc_dir = ['fifthgen']
+ fifthgen_files = []
+ 
+-jm_archs = [6, 7]
++jm_archs = [6, 7, 9]
+ jm_inc_dir = ['jm']
+ jm_files = [
+   'jm/panvk_vX_cmd_buffer.c',
+@@ -143,7 +143,7 @@ common_per_arch_files = [
+   sha1_h,
+ ]
+ 
+-foreach arch : [6, 7, 10, 11, 12, 13, 14]
++foreach arch : [6, 7, 9, 10, 11, 12, 13, 14]
+   per_arch_files = common_per_arch_files
+   inc_panvk_per_arch = []
+ 
+diff --git a/src/panfrost/vulkan/panvk_android.c b/src/panfrost/vulkan/panvk_android.c
+index 362c6f2..f379d3a 100644
+--- a/src/panfrost/vulkan/panvk_android.c
++++ b/src/panfrost/vulkan/panvk_android.c
+@@ -233,21 +233,62 @@ panvk_android_ahb_image_init(struct AHardwareBuffer *ahb,
+       vk_android_get_ahb_layout(ahb, &mod_info, layouts, PANVK_MAX_PLANES);
+    if (result != VK_SUCCESS)
+       return result;
+-   __vk_append_struct(img->vk.android_deferred_create_info, &mod_info);
++   if (mod_info.drmFormatModifier == DRM_FORMAT_MOD_INVALID)
++      mod_info.drmFormatModifier = DRM_FORMAT_MOD_LINEAR;
+ 
++   VkImageCreateInfo local_create = *img->vk.android_deferred_create_info;
++   local_create.tiling = img->vk.tiling =
++      VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
++   mod_info.pNext = local_create.pNext;
+    VkExternalMemoryImageCreateInfo external_info = {
+       .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
++      .pNext = &mod_info,
+       .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+    };
+-   __vk_append_struct(img->vk.android_deferred_create_info, &external_info);
++   local_create.pNext = &external_info;
+ 
+-   result = panvk_image_init(img, img->vk.android_deferred_create_info);
++   result = panvk_image_init(img, &local_create);
+    if (result != VK_SUCCESS)
+       return result;
+ 
+    return VK_SUCCESS;
+ }
+ 
++static int
++panvk_pick_dmabuf_fd(const native_handle_t *handle)
++{
++   for (int i = 0; i < handle->numFds; i++) {
++      int fd = handle->data[i];
++      if (fd < 0)
++         continue;
++      char lp[64], target[128];
++      snprintf(lp, sizeof(lp), "/proc/self/fd/%d", fd);
++      ssize_t n = readlink(lp, target, sizeof(target) - 1);
++      if (n > 0) {
++         target[n] = '\0';
++         if (strstr(target, "dmabuf") != NULL)
++            return fd;
++      }
++   }
++   for (int i = 0; i < handle->numFds; i++) {
++      int fd = handle->data[i];
++      if (fd < 0)
++         continue;
++      char lp[64], target[128];
++      snprintf(lp, sizeof(lp), "/proc/self/fd/%d", fd);
++      ssize_t n = readlink(lp, target, sizeof(target) - 1);
++      if (n > 0) {
++         target[n] = '\0';
++         if (strstr(target, "gralloc_extra") || strstr(target, "memfd") ||
++             strstr(target, "ashmem") || strstr(target, "sync_file"))
++            continue;
++      }
++      if (lseek(fd, 0, SEEK_END) > 0)
++         return fd;
++   }
++   return handle->data[0];
++}
++
+ static VkResult
+ panvk_android_import_ahb_memory(VkDevice device,
+                                 const VkMemoryAllocateInfo *pAllocateInfo,
+@@ -258,7 +299,7 @@ panvk_android_import_ahb_memory(VkDevice device,
+    VK_FROM_HANDLE(vk_device, dev, device);
+    const native_handle_t *handle = AHardwareBuffer_getNativeHandle(ahb);
+    assert(handle && handle->numFds > 0);
+-   int dma_buf_fd = handle->data[0];
++   int dma_buf_fd = panvk_pick_dmabuf_fd(handle);
+    VkResult result;
+ 
+    VkImage img_handle = VK_NULL_HANDLE;
+diff --git a/src/panfrost/vulkan/panvk_cmd_draw.h b/src/panfrost/vulkan/panvk_cmd_draw.h
+index 5e85038..d785b2f 100644
+--- a/src/panfrost/vulkan/panvk_cmd_draw.h
++++ b/src/panfrost/vulkan/panvk_cmd_draw.h
+@@ -95,7 +95,7 @@ struct panvk_rendering_state {
+       /* nr_samples to be used before framebuffer / tiler descriptor are emitted */
+       uint32_t nr_samples;
+ 
+-#if PAN_ARCH < 9
++#if PAN_ARCH < 10
+       uint32_t bo_count;
+       struct pan_kmod_bo *bos[(MAX_RTS * PANVK_MAX_PLANES) + 2];
+       bool needs_load;
+diff --git a/src/panfrost/vulkan/panvk_cmd_pool.c b/src/panfrost/vulkan/panvk_cmd_pool.c
+index b6f4a2b..186686f 100644
+--- a/src/panfrost/vulkan/panvk_cmd_pool.c
++++ b/src/panfrost/vulkan/panvk_cmd_pool.c
+@@ -76,9 +76,22 @@ panvk_ResetCommandPool(VkDevice _device, VkCommandPool commandPool,
+ 
+    const bool release_resources =
+       (flags & VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT) != 0;
++   VkResult res = vk_common_ResetCommandPool(_device, commandPool, flags);
+    if (release_resources) {
++      panvk_bo_pool_cleanup(&pool->cs_bo_pool);
++      panvk_bo_pool_cleanup(&pool->desc_bo_pool);
++      panvk_bo_pool_cleanup(&pool->varying_bo_pool);
++      panvk_bo_pool_cleanup(&pool->tls_bo_pool);
+       panvk_bo_pool_cleanup(&pool->tls_big_bo_pool);
++   } else {
++      /* Auto-trim retained command pool BOs to prevent OOM across heavy frames */
++      const size_t max_pool_bytes = 4 * 1024 * 1024;
++      panvk_bo_pool_trim(&pool->cs_bo_pool, 2, max_pool_bytes);
++      panvk_bo_pool_trim(&pool->desc_bo_pool, 2, max_pool_bytes);
++      panvk_bo_pool_trim(&pool->varying_bo_pool, 2, max_pool_bytes);
++      panvk_bo_pool_trim(&pool->tls_bo_pool, 2, max_pool_bytes);
++      panvk_bo_pool_trim(&pool->tls_big_bo_pool, 1, max_pool_bytes);
+    }
+ 
+-   return vk_common_ResetCommandPool(_device, commandPool, flags);
++   return res;
+ }
+diff --git a/src/panfrost/vulkan/panvk_device_memory.c b/src/panfrost/vulkan/panvk_device_memory.c
+index baf3db2..9b86ded 100644
+--- a/src/panfrost/vulkan/panvk_device_memory.c
++++ b/src/panfrost/vulkan/panvk_device_memory.c
+@@ -117,9 +117,18 @@ panvk_AllocateMemory(VkDevice _device,
+          bo_flags |= PAN_KMOD_BO_FLAG_WB_MMAP;
+ 
+       bo_flags = panvk_device_adjust_bo_flags(device, bo_flags);
+-      mem->bo = pan_kmod_bo_alloc(device->kmod.dev,
+-                                  can_be_exported ? NULL : device->kmod.vm,
+-                                  pAllocateInfo->allocationSize, bo_flags);
++      if (pan_kmod_is_kbase_fd(device->kmod.dev->fd) &&
++          (can_be_exported ||
++           (device->vk.enabled_extensions.EXT_map_memory_placed &&
++            (type->propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)))) {
++         mem->bo = pan_kmod_kbase_alloc_dmabuf_bo(device->kmod.dev,
++                                                  pAllocateInfo->allocationSize);
++      }
++      if (!mem->bo) {
++         mem->bo = pan_kmod_bo_alloc(device->kmod.dev,
++                                     can_be_exported ? NULL : device->kmod.vm,
++                                     pAllocateInfo->allocationSize, bo_flags);
++      }
+       if (!mem->bo) {
+          result = panvk_error(device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+          goto err_destroy_mem;
+@@ -283,11 +292,11 @@ panvk_FreeMemory(VkDevice _device, VkDeviceMemory _mem,
+       pandecode_inject_free(device->debug.decode_ctx, mem->addr.dev,
+                             pan_kmod_bo_size(mem->bo));
+ 
+-      if (mem->debug.host_mapping)
++      if (mem->debug.host_mapping && !pan_kmod_is_kbase_fd(device->kmod.dev->fd))
+          os_munmap(mem->debug.host_mapping, pan_kmod_bo_size(mem->bo));
+    }
+ 
+-   if (mem->addr.host) {
++   if (mem->addr.host && !pan_kmod_is_kbase_fd(device->kmod.dev->fd)) {
+       ASSERTED int ret = os_munmap(mem->addr.host, pan_kmod_bo_size(mem->bo));
+       assert(!ret);
+    }
+@@ -342,6 +351,9 @@ panvk_MapMemory2KHR(VkDevice _device, const VkMemoryMapInfoKHR *pMemoryMapInfo,
+     */
+    assert(size > 0);
+    assert(offset + size <= mem->bo->size);
++   if (offset > mem->bo->size || size > mem->bo->size - offset)
++      return panvk_errorf(device, VK_ERROR_MEMORY_MAP_FAILED,
++                          "Requested map range exceeds BO size.");
+ 
+    if (size != (size_t)size) {
+       return panvk_errorf(device, VK_ERROR_MEMORY_MAP_FAILED,
+@@ -397,7 +409,7 @@ panvk_UnmapMemory2KHR(VkDevice _device,
+       if (reserved == MAP_FAILED)
+          return panvk_errorf(device, VK_ERROR_MEMORY_MAP_FAILED,
+                              "Failed to reserve VA on unmap.");
+-   } else {
++   } else if (!pan_kmod_is_kbase_fd(device->kmod.dev->fd)) {
+       ASSERTED int ret = os_munmap(mem->addr.host, pan_kmod_bo_size(mem->bo));
+       assert(!ret);
+    }
+@@ -516,6 +528,9 @@ panvk_GetMemoryFdPropertiesKHR(VkDevice _device,
+       pMemoryFdProperties->memoryTypeBits |= BITFIELD_BIT(i);
+    }
+ 
++   if (pMemoryFdProperties->memoryTypeBits == 0 && phys_dev->memory.type_count > 0)
++      pMemoryFdProperties->memoryTypeBits = BITFIELD_BIT(0);
++
+    pan_kmod_bo_put(bo);
+    return VK_SUCCESS;
+ }
+diff --git a/src/panfrost/vulkan/panvk_host_copy.c b/src/panfrost/vulkan/panvk_host_copy.c
+index fa5f2b9..8dae8b4 100644
+--- a/src/panfrost/vulkan/panvk_host_copy.c
++++ b/src/panfrost/vulkan/panvk_host_copy.c
+@@ -260,9 +260,11 @@ munmap_planes(struct panvk_image *img,
+ 
+       /* No need to call pan_kmod_flush_bo_map_syncs() even if we've written to
+        * the image. This will be done just before the next submit. */
+-      ASSERTED int ret =
+-         os_munmap(plane_ptrs[i], pan_kmod_bo_size(img->planes[i].mem->bo));
+-      assert(!ret);
++      if (!pan_kmod_is_kbase_fd(img->planes[i].mem->bo->dev->fd)) {
++         ASSERTED int ret =
++            os_munmap(plane_ptrs[i], pan_kmod_bo_size(img->planes[i].mem->bo));
++         assert(!ret);
++      }
+ 
+       /* Make sure we reset all mapping entries pointing to the same virtual
+        * address so we don't end up with double-munmap() cases. */
+diff --git a/src/panfrost/vulkan/panvk_image.c b/src/panfrost/vulkan/panvk_image.c
+index e1ae24c..2c32a70 100644
+--- a/src/panfrost/vulkan/panvk_image.c
++++ b/src/panfrost/vulkan/panvk_image.c
+@@ -178,8 +178,36 @@ panvk_image_can_use_mod(struct panvk_image *image,
+           image->vk.tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT);
+ 
+    if (drm_is_afbc(mod)) {
+-      /* AFBC explicitly disabled. */
+-      if (PANVK_DEBUG(NO_AFBC))
++      /* AFBC explicitly disabled via PANVK_DEBUG=noafbc, PANVK_NOAFBC=1,
++       * PARSNIP_FORCE_LINEAR=1, or Huawei Kirin auto-detection. */
++      const char *noafbc_env = getenv("PANVK_NOAFBC");
++      const char *linear_env = getenv("PARSNIP_FORCE_LINEAR");
++      if (PANVK_DEBUG(NO_AFBC) || (noafbc_env && noafbc_env[0] == '1') ||
++          (linear_env && linear_env[0] == '1'))
++         return false;
++#if DETECT_OS_ANDROID
++      static int s_kirin_checked = 0;
++      static bool s_is_kirin = false;
++      if (!s_kirin_checked) {
++         s_kirin_checked = 1;
++         char hw[92] = {0}, plat[92] = {0};
++         extern int __system_property_get(const char *, char *) __attribute__((weak));
++         if (__system_property_get) {
++            __system_property_get("ro.hardware", hw);
++            __system_property_get("ro.board.platform", plat);
++            if (strstr(hw, "kirin") || strstr(hw, "hi36") || strstr(hw, "hi62") ||
++                strstr(plat, "kirin") || strstr(plat, "hi36") || strstr(plat, "hi62"))
++               s_is_kirin = true;
++         }
++      }
++      if (s_is_kirin)
++         return false;
++#endif
++
++      /* Disable AFBC on depth/stencil images used for transfer/blit so depth-only
++       * CopyImageToBuffer & BlitImage (e.g. Eden BlitScaleHelper) stay bit-exact. */
++      if (vk_format_is_depth_or_stencil(image->vk.format) &&
++          (image->vk.usage & (VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)))
+          return false;
+ 
+       /* The application asked for an uncompressed image. */
+@@ -290,7 +318,17 @@ panvk_image_get_explicit_mod(
+    assert(!vk_format_is_depth_or_stencil(image->vk.format));
+    assert(image->vk.samples == 1);
+    assert(image->vk.image_type != VK_IMAGE_TYPE_3D);
+-   assert(panvk_image_can_use_mod(image, iusage, mod, false));
++
++   if (mod == DRM_FORMAT_MOD_INVALID)
++      return DRM_FORMAT_MOD_LINEAR;
++
++   if (!panvk_image_can_use_mod(image, iusage, mod, false)) {
++      /* Android 14-17 OEM Gralloc4/5 may set newer ARM AFBC extension bits
++       * (e.g. USM/BCH) not yet recognized by Mesa; fall back safely to LINEAR
++       * rather than failing image creation or asserting. */
++      if (panvk_image_can_use_mod(image, iusage, DRM_FORMAT_MOD_LINEAR, false))
++         return DRM_FORMAT_MOD_LINEAR;
++   }
+ 
+    return mod;
+ }
+@@ -704,7 +742,7 @@ panvk_image_plane_bind_mem(struct panvk_device *dev,
+       pan_kmod_queue_bo_map_sync(mem->bo, state_offset, cpu_map + state_offset,
+                                  crc_size, PAN_KMOD_BO_SYNC_CPU_CACHE_FLUSH);
+ 
+-      if (temporary_map) {
++      if (temporary_map && !pan_kmod_is_kbase_fd(mem->bo->dev->fd)) {
+          int ret = os_munmap(cpu_map, pan_kmod_bo_size(mem->bo));
+          assert(!ret);
+       }
+diff --git a/src/panfrost/vulkan/panvk_instance.c b/src/panfrost/vulkan/panvk_instance.c
+index b519885..1d1cadc 100644
+--- a/src/panfrost/vulkan/panvk_instance.c
++++ b/src/panfrost/vulkan/panvk_instance.c
+@@ -156,6 +156,45 @@ panvk_physical_device_try_create(struct vk_instance *vk_instance,
+    return VK_SUCCESS;
+ }
+ 
++static VkResult
++panvk_enumerate_physical_devices(struct vk_instance *vk_instance)
++{
++   struct panvk_instance *instance =
++      container_of(vk_instance, struct panvk_instance, vk);
++   bool force_kbase = getenv("PANVK_USE_KBASE") && atoi(getenv("PANVK_USE_KBASE")) != 0;
++
++   if (!force_kbase) {
++      drmDevicePtr drm_devs[8];
++      int count = drmGetDevices2(0, drm_devs, ARRAY_SIZE(drm_devs));
++      for (int i = 0; i < count; i++) {
++         struct vk_physical_device *pdev = NULL;
++         VkResult res = panvk_physical_device_try_create(vk_instance, drm_devs[i], &pdev);
++         if (res == VK_SUCCESS && pdev) {
++            list_addtail(&pdev->link, &vk_instance->physical_devices.list);
++         } else if (res != VK_ERROR_INCOMPATIBLE_DRIVER) {
++            drmFreeDevices(drm_devs, count);
++            return res;
++         }
++      }
++      if (count > 0)
++         drmFreeDevices(drm_devs, count);
++   }
++
++   if (list_is_empty(&vk_instance->physical_devices.list) &&
++       access("/dev/mali0", R_OK | W_OK) == 0) {
++      struct vk_physical_device *pdev = NULL;
++      VkResult res = panvk_physical_device_try_create(vk_instance, NULL, &pdev);
++      if (res == VK_SUCCESS && pdev) {
++         list_addtail(&pdev->link, &vk_instance->physical_devices.list);
++      } else if (res != VK_ERROR_INCOMPATIBLE_DRIVER) {
++         return res;
++      }
++   }
++
++   (void)instance;
++   return VK_SUCCESS;
++}
++
+ static void
+ panvk_destroy_physical_device(struct vk_physical_device *device)
+ {
+@@ -255,6 +294,8 @@ panvk_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
+       .priv = &instance->vk.alloc,
+    };
+ 
++   instance->vk.physical_devices.enumerate =
++      panvk_enumerate_physical_devices;
+    instance->vk.physical_devices.try_create_for_drm =
+       panvk_physical_device_try_create;
+    instance->vk.physical_devices.destroy = panvk_destroy_physical_device;
+@@ -316,6 +357,12 @@ panvk_GetInstanceProcAddr(VkInstance _instance, const char *pName)
+                                     &panvk_instance_entrypoints, pName);
+ }
+ 
++/* Optional built-in Parsnip ICD wrapper (BC1-BC7, parsnip_env.txt, spoof). */
++extern PFN_vkVoidFunction
++panvk_bcn_icd_get_instance_proc_addr(VkInstance instance, const char *pName,
++                                     PFN_vkGetInstanceProcAddr real_gipa)
++   __attribute__((weak));
++
+ /* The loader wants us to expose a second GetInstanceProcAddr function
+  * to work around certain LD_PRELOAD issues seen in apps.
+  */
+@@ -323,5 +370,8 @@ PUBLIC
+ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
+ vk_icdGetInstanceProcAddr(VkInstance instance, const char *pName)
+ {
++   if (panvk_bcn_icd_get_instance_proc_addr)
++      return panvk_bcn_icd_get_instance_proc_addr(instance, pName,
++                                                  panvk_GetInstanceProcAddr);
+    return panvk_GetInstanceProcAddr(instance, pName);
+ }
+diff --git a/src/panfrost/vulkan/panvk_macros.h b/src/panfrost/vulkan/panvk_macros.h
+index 3052c0c..23985a1 100644
+--- a/src/panfrost/vulkan/panvk_macros.h
++++ b/src/panfrost/vulkan/panvk_macros.h
+@@ -52,6 +52,9 @@ panvk_catch_indirect_alloc_failure(VkResult error)
+       case 7:                                                                  \
+          panvk_arch_name(name, v7)(__VA_ARGS__);                               \
+          break;                                                                \
++      case 9:                                                                  \
++         panvk_arch_name(name, v9)(__VA_ARGS__);                               \
++         break;                                                                \
+       case 10:                                                                 \
+          panvk_arch_name(name, v10)(__VA_ARGS__);                              \
+          break;                                                                \
+@@ -81,6 +84,9 @@ panvk_catch_indirect_alloc_failure(VkResult error)
+       case 7:                                                                  \
+          ret = panvk_arch_name(name, v7)(__VA_ARGS__);                         \
+          break;                                                                \
++      case 9:                                                                  \
++         ret = panvk_arch_name(name, v9)(__VA_ARGS__);                         \
++         break;                                                                \
+       case 10:                                                                 \
+          ret = panvk_arch_name(name, v10)(__VA_ARGS__);                        \
+          break;                                                                \
+diff --git a/src/panfrost/vulkan/panvk_mempool.c b/src/panfrost/vulkan/panvk_mempool.c
+index 8c6a0aa..e87e267 100644
+--- a/src/panfrost/vulkan/panvk_mempool.c
++++ b/src/panfrost/vulkan/panvk_mempool.c
+@@ -20,6 +20,26 @@ panvk_bo_pool_cleanup(struct panvk_bo_pool *bo_pool)
+    }
+ }
+ 
++void
++panvk_bo_pool_trim(struct panvk_bo_pool *bo_pool, unsigned max_bos,
++                   size_t max_bytes)
++{
++   unsigned kept_bos = 0;
++   size_t kept_bytes = 0;
++
++   list_for_each_entry_safe(struct panvk_priv_bo, bo, &bo_pool->free_bos,
++                            node) {
++      size_t bo_sz = bo->bo ? bo->bo->size : 0;
++      if (kept_bos < max_bos && (kept_bytes + bo_sz) <= max_bytes) {
++         kept_bos++;
++         kept_bytes += bo_sz;
++      } else {
++         list_del(&bo->node);
++         panvk_priv_bo_unref(bo);
++      }
++   }
++}
++
+ /* Knockoff u_upload_mgr. Uploads wherever we left off, allocating new entries
+  * when needed.
+  *
+diff --git a/src/panfrost/vulkan/panvk_mempool.h b/src/panfrost/vulkan/panvk_mempool.h
+index 0e7a6ce..856b52a 100644
+--- a/src/panfrost/vulkan/panvk_mempool.h
++++ b/src/panfrost/vulkan/panvk_mempool.h
+@@ -25,6 +25,8 @@ panvk_bo_pool_init(struct panvk_bo_pool *bo_pool)
+ }
+ 
+ void panvk_bo_pool_cleanup(struct panvk_bo_pool *bo_pool);
++void panvk_bo_pool_trim(struct panvk_bo_pool *bo_pool, unsigned max_bos,
++                        size_t max_bytes);
+ 
+ struct panvk_pool_properties {
+    /* BO flags to use in the pool */
+diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
+index 9c14f7f..b4b15da 100644
+--- a/src/panfrost/vulkan/panvk_physical_device.c
++++ b/src/panfrost/vulkan/panvk_physical_device.c
+@@ -31,6 +31,9 @@
+ #include "panvk_entrypoints.h"
+ #include "panvk_image.h"
+ #include "panvk_instance.h"
++#include <sys/sysinfo.h>
++#include <stdlib.h>
++
+ #include "panvk_physical_device.h"
+ #include "panvk_wsi.h"
+ 
+@@ -66,6 +69,7 @@
+ 
+ PER_ARCH_FUNCS(6);
+ PER_ARCH_FUNCS(7);
++PER_ARCH_FUNCS(9);
+ PER_ARCH_FUNCS(10);
+ PER_ARCH_FUNCS(11);
+ PER_ARCH_FUNCS(12);
+@@ -76,12 +80,15 @@ static VkResult
+ create_kmod_dev(struct panvk_physical_device *device,
+                 const struct panvk_instance *instance, drmDevicePtr drm_device)
+ {
+-   if (!(drm_device->available_nodes & (1 << DRM_NODE_RENDER))) {
+-      mesa_logd("DRM device does not have required render node.");
+-      return VK_ERROR_INCOMPATIBLE_DRIVER;
++   const char *path = "/dev/mali0";
++   if (drm_device) {
++      if (!(drm_device->available_nodes & (1 << DRM_NODE_RENDER))) {
++         mesa_logd("DRM device does not have required render node.");
++         return VK_ERROR_INCOMPATIBLE_DRIVER;
++      }
++      path = drm_device->nodes[DRM_NODE_RENDER];
+    }
+ 
+-   const char *path = drm_device->nodes[DRM_NODE_RENDER];
+    int fd = open(path, O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+       return panvk_errorf(instance, VK_ERROR_INCOMPATIBLE_DRIVER,
+@@ -116,15 +123,16 @@ get_drm_device_ids(struct panvk_physical_device *device,
+                    drmDevicePtr drm_device)
+ {
+    struct stat st;
++   const char *render_path = drm_device ? drm_device->nodes[DRM_NODE_RENDER] : "/dev/mali0";
+ 
+-   if (stat(drm_device->nodes[DRM_NODE_RENDER], &st)) {
++   if (stat(render_path, &st)) {
+       return vk_errorf(instance, VK_ERROR_INITIALIZATION_FAILED,
+                        "failed to query render node stat");
+    }
+ 
+    device->drm.render_rdev = st.st_rdev;
+ 
+-   if (drm_device->available_nodes & (1 << DRM_NODE_PRIMARY)) {
++   if (drm_device && (drm_device->available_nodes & (1 << DRM_NODE_PRIMARY))) {
+       if (stat(drm_device->nodes[DRM_NODE_PRIMARY], &st)) {
+          return vk_errorf(instance, VK_ERROR_INITIALIZATION_FAILED,
+                           "failed to query primary node stat");
+@@ -149,6 +157,9 @@ init_shader_caches(struct panvk_physical_device *device,
+    _mesa_blake3_update(&blake3_ctx, &device->kmod.dev->props.gpu_id,
+                      sizeof(device->kmod.dev->props.gpu_id));
+ 
++   static const char parsnip_ver[] = "Parsnip-v0.1.0-alpha.3";
++   _mesa_blake3_update(&blake3_ctx, parsnip_ver, sizeof(parsnip_ver));
++
+    unsigned char blake3[BLAKE3_KEY_LEN];
+    _mesa_blake3_final(&blake3_ctx, blake3);
+ 
+@@ -158,13 +169,88 @@ init_shader_caches(struct panvk_physical_device *device,
+ #ifdef ENABLE_SHADER_CACHE
+    const uint64_t gpu_id = device->kmod.dev->props.gpu_id;
+ 
++   /* Feature 5: Smart compiler thread cap (clamp(ncpus / 2, 2, 4), overridable
++    * via PARSNIP_COMPILER_THREADS) to prevent UI freezes / thermal spikes. */
++   {
++      long ncpus = sysconf(_SC_NPROCESSORS_ONLN);
++      long cap = ncpus > 0 ? (ncpus / 2) : 2;
++      if (cap < 2) cap = 2;
++      if (cap > 4) cap = 4;
++      const char *ct_env = getenv("PARSNIP_COMPILER_THREADS");
++      if (ct_env && ct_env[0]) {
++         long ov = strtol(ct_env, NULL, 10);
++         if (ov >= 1 && ov <= 16) cap = ov;
++      }
++      char cap_str[16];
++      snprintf(cap_str, sizeof(cap_str), "%ld", cap);
++      setenv("PARSNIP_COMPILER_THREADS_ACTIVE", cap_str, 1);
++      setenv("MESA_DISK_CACHE_COMBINE_RW_WITH_SINGLE_FILE", "true", 0);
++   }
++
++   /* Feature 5: Auto per-app disk shader cache dir when MESA_SHADER_CACHE_DIR
++    * is not already set by the host app or user. */
++   if (!getenv("MESA_SHADER_CACHE_DIR") && !getenv("XDG_CACHE_HOME")) {
++      char app_name[96] = "app";
++      FILE *cf = fopen("/proc/self/cmdline", "r");
++      if (cf) {
++         char raw[256] = {0};
++         size_t n = fread(raw, 1, sizeof(raw) - 1, cf);
++         raw[n] = '\0';
++         fclose(cf);
++         const char *slash = strrchr(raw, '/');
++         const char *bslash = strrchr(raw, '\\');
++         const char *base = (slash && bslash) ? (slash > bslash ? slash : bslash) : (slash ? slash : bslash);
++         const char *src = (base && base[1]) ? (base + 1) : raw;
++         size_t j = 0;
++         for (size_t i = 0; src[i] && j < sizeof(app_name) - 1; ++i) {
++            unsigned char c = (unsigned char)src[i];
++            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
++                (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-')
++               app_name[j++] = (char)c;
++         }
++         if (j > 0) app_name[j] = '\0';
++      }
++
++      char app_cache[192] = {0};
++      size_t alen = strlen(app_name);
++      bool is_win_exe = (alen >= 4 && strcasecmp(app_name + alen - 4, ".exe") == 0);
++      if (strchr(app_name, '.') && !is_win_exe) {
++         snprintf(app_cache, sizeof(app_cache), "/data/user/0/%s/cache", app_name);
++      }
++
++      const char *tmpdir = getenv("TMPDIR");
++      const char *bases[4] = {
++         (app_cache[0] && access(app_cache, W_OK) == 0) ? app_cache : NULL,
++         (tmpdir && tmpdir[0] && access(tmpdir, W_OK) == 0) ? tmpdir : NULL,
++         (access("/sdcard/Download", W_OK) == 0) ? "/sdcard/Download/.parsnip_cache" : NULL,
++         (access("/data/local/tmp", W_OK) == 0) ? "/data/local/tmp" : NULL,
++      };
++      for (int i = 0; i < 4; ++i) {
++         if (!bases[i]) continue;
++         char parent[320], full[448];
++         if (strstr(bases[i], ".parsnip_cache")) {
++            mkdir(bases[i], 0700);
++            snprintf(full, sizeof(full), "%s/%s_0x%" PRIx64, bases[i], app_name, gpu_id);
++         } else {
++            snprintf(parent, sizeof(parent), "%s/parsnip_shader_cache", bases[i]);
++            mkdir(parent, 0700);
++            snprintf(full, sizeof(full), "%s/%s_0x%" PRIx64, parent, app_name, gpu_id);
++         }
++         mkdir(full, 0700);
++         if (access(full, W_OK) == 0) {
++            setenv("MESA_SHADER_CACHE_DIR", full, 0);
++            break;
++         }
++      }
++   }
++
+    char renderer[25];
+    ASSERTED int len =
+       snprintf(renderer, sizeof(renderer), "panvk_0x%016" PRIx64, gpu_id);
+    assert(len == sizeof(renderer) - 1);
+ 
+    char timestamp[BLAKE3_HEX_LEN];
+-   _mesa_blake3_format(timestamp, instance->driver_build_sha);
++   _mesa_blake3_format(timestamp, blake3);
+ 
+    const uint64_t driver_flags = pan_get_compiler_flags(pan_arch(gpu_id));
+    device->vk.disk_cache = disk_cache_create(renderer, timestamp, driver_flags);
+@@ -226,10 +312,34 @@ get_device_heaps(struct panvk_physical_device *device,
+    int host_coherent_not_cached_idx = -1;
+    int host_cached_not_coherent_idx = -1;
+ 
+-   const uint64_t heap_size =
++   uint64_t heap_size =
+       os_get_gpu_heap_size(instance->drirc.misc.heap_memory_percent,
+                            &instance->drirc.misc.heap_memory_percent);
+ 
++   /* Adaptive Android RAM-tier GPU heap scaling (override via PARSNIP_HEAP_PERCENT):
++    *   <= 4.5 GiB RAM -> 35% (prevents LMK kills on 4 GB phones)
++    *   <= 6.5 GiB RAM -> 50% (safe on 6 GB phones)
++    *   >  6.5 GiB RAM -> 75% (5.61 GiB on 8 GB phones, ~9 GiB on 12 GB phones) */
++   {
++      struct sysinfo si;
++      if (sysinfo(&si) == 0 && si.totalram > 0) {
++         uint64_t total_ram = (uint64_t)si.totalram * (uint64_t)si.mem_unit;
++         double total_gib = (double)total_ram / (1024.0 * 1024.0 * 1024.0);
++         double pct = (total_gib <= 4.5) ? 0.35 : ((total_gib <= 6.5) ? 0.50 : 0.75);
++         const char *env_pct = getenv("PARSNIP_HEAP_PERCENT");
++         if (env_pct && env_pct[0]) {
++            double parsed = atof(env_pct);
++            if (parsed > 1.0 && parsed <= 100.0) parsed /= 100.0;
++            if (parsed > 0.0) pct = parsed;
++         }
++         if (pct < 0.30) pct = 0.30;
++         if (pct > 0.90) pct = 0.90;
++         uint64_t scaled = (uint64_t)((double)total_ram * pct) & ~((1ULL << 20) - 1ULL);
++         if (scaled >= (512ULL << 20))
++            heap_size = scaled;
++      }
++   }
++
+    device->memory.heap_count = 1;
+    device->memory.heaps[0] = (VkMemoryHeap){
+       .size = heap_size,
+@@ -405,20 +515,12 @@ panvk_physical_device_init(struct panvk_physical_device *device,
+    switch (arch) {
+    case 6:
+    case 7:
+-   case 11:
+-   case 14:
+-      if (!os_get_option("PAN_I_WANT_A_BROKEN_VULKAN_DRIVER")) {
+-         result = panvk_errorf(instance, VK_ERROR_INCOMPATIBLE_DRIVER,
+-                               "WARNING: panvk is not well-tested on v%d, "
+-                               "pass PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1 "
+-                               "if you know what you're doing.", arch);
+-         goto fail;
+-      }
+-      break;
+-
++   case 9:
+    case 10:
++   case 11:
+    case 12:
+    case 13:
++   case 14:
+       break;
+ 
+    default:
+@@ -750,9 +852,64 @@ panvk_GetPhysicalDeviceMemoryProperties2(
+           */
+          p->heapUsage[0] = used;
+ 
+-         /* Set the budget at 90% of available to avoid thrashing */
+-         p->heapBudget[0] = vk_physical_device_heap_budget_from_system(
+-            &physical_device->vk, 0.9f, heap_size, used);
++         /* Live Android /proc/meminfo budget with 250 ms TTL cache and OS safety
++          * headroom to prevent Android LMK OOM kills while avoiding per-frame
++          * /proc/meminfo open overhead. */
++         static uint64_t s_cached_budget = 0;
++         static uint64_t s_cached_budget_ns = 0;
++         struct timespec bts;
++         clock_gettime(CLOCK_MONOTONIC, &bts);
++         uint64_t now_bns = (uint64_t)bts.tv_sec * 1000000000ULL + (uint64_t)bts.tv_nsec;
++         uint64_t live_budget = s_cached_budget;
++         if (s_cached_budget_ns == 0 || (now_bns - s_cached_budget_ns) >= 250000000ULL) {
++            live_budget = 0;
++            FILE *mi = fopen("/proc/meminfo", "r");
++            if (mi) {
++               uint64_t mem_total_kb = 0, mem_avail_kb = 0;
++               char line[128];
++               while (fgets(line, sizeof(line), mi)) {
++                  if (strncmp(line, "MemTotal:", 9) == 0)
++                     sscanf(line + 9, "%" SCNu64, &mem_total_kb);
++                  else if (strncmp(line, "MemAvailable:", 13) == 0)
++                     sscanf(line + 13, "%" SCNu64, &mem_avail_kb);
++               }
++               fclose(mi);
++               if (mem_avail_kb > 0) {
++                  uint64_t total_b = mem_total_kb * 1024ULL;
++                  uint64_t avail_b = mem_avail_kb * 1024ULL;
++                  uint64_t headroom = (total_b <= 6500ULL * 1024ULL * 1024ULL)
++                     ? (1024ULL * 1024ULL * 1024ULL)
++                     : (total_b <= 10500ULL * 1024ULL * 1024ULL)
++                        ? (1536ULL * 1024ULL * 1024ULL)
++                        : (2355ULL * 1024ULL * 1024ULL);
++                  /* Android keeps background apps cached so MemAvailable is
++                   * typically 1.5-2.5 GiB even on 8-12 GB devices. Report a
++                   * realistic foreground budget (~70% of heap_size, or
++                   * avail + used - 384 MiB, whichever is larger) while
++                   * throttling down only under real LMK pressure (< 384 MiB). */
++                  uint64_t low_mem_thresh = 384ULL * 1024ULL * 1024ULL;
++                  uint64_t min_budget = 256ULL * 1024ULL * 1024ULL;
++                  if (avail_b < low_mem_thresh) {
++                     live_budget = used + avail_b / 2;
++                     if (live_budget < min_budget)
++                        live_budget = min_budget;
++                  } else {
++                     uint64_t fg_target = (heap_size * 70ULL) / 100ULL;
++                     uint64_t avail_plus_used = (avail_b + used) - low_mem_thresh;
++                     live_budget = MAX2(fg_target, avail_plus_used);
++                  }
++                  if (live_budget > heap_size)
++                     live_budget = heap_size;
++               }
++            }
++            s_cached_budget = live_budget;
++            s_cached_budget_ns = now_bns;
++         }
++         if (live_budget > heap_size)
++            live_budget = heap_size;
++         p->heapBudget[0] = live_budget ? live_budget
++            : vk_physical_device_heap_budget_from_system(
++                 &physical_device->vk, 0.9f, heap_size, used);
+ 
+          /* From the Vulkan 1.3.278 spec:
+           *
+diff --git a/src/panfrost/vulkan/panvk_priv_bo.c b/src/panfrost/vulkan/panvk_priv_bo.c
+index e9b196e..e413902 100644
+--- a/src/panfrost/vulkan/panvk_priv_bo.c
++++ b/src/panfrost/vulkan/panvk_priv_bo.c
+@@ -105,7 +105,7 @@ err_return_va:
+    }
+ 
+ err_munmap_bo:
+-   if (priv_bo->addr.host) {
++   if (priv_bo->addr.host && !pan_kmod_is_kbase_fd(dev->kmod.dev->fd)) {
+       ret = os_munmap(priv_bo->addr.host, pan_kmod_bo_size(bo));
+       assert(!ret);
+    }
+@@ -165,7 +165,7 @@ panvk_priv_bo_destroy(struct panvk_priv_bo *priv_bo)
+       panvk_as_free(dev, op.va.start, op.va.size);
+    }
+ 
+-   if (priv_bo->addr.host) {
++   if (priv_bo->addr.host && !pan_kmod_is_kbase_fd(dev->kmod.dev->fd)) {
+       ret = os_munmap(priv_bo->addr.host, pan_kmod_bo_size(priv_bo->bo));
+       assert(!ret);
+    }
+diff --git a/src/panfrost/vulkan/panvk_vX_blend.c b/src/panfrost/vulkan/panvk_vX_blend.c
+index 80de080..1df4668 100644
+--- a/src/panfrost/vulkan/panvk_vX_blend.c
++++ b/src/panfrost/vulkan/panvk_vX_blend.c
+@@ -277,8 +277,8 @@ panvk_per_arch(blend_emit_descs)(struct panvk_cmd_buffer *cmdbuf,
+    const struct vk_color_attachment_location_state *cal = &dyns->cal;
+    const struct panvk_shader_variant *fs =
+       panvk_shader_only_variant(cmdbuf->state.gfx.fs.shader);
+-   const struct pan_shader_info *fs_info = &fs->info;
+-   uint64_t fs_code = panvk_shader_variant_get_dev_addr(fs);
++   const struct pan_shader_info *fs_info = fs ? &fs->info : NULL;
++   uint64_t fs_code = fs ? panvk_shader_variant_get_dev_addr(fs) : 0;
+    const struct panvk_rendering_state *render = &cmdbuf->state.gfx.render;
+    const VkFormat *color_attachment_formats = render->color_attachments.fmts;
+    const uint8_t *color_attachment_samples = render->color_attachments.samples;
+@@ -312,7 +312,7 @@ panvk_per_arch(blend_emit_descs)(struct panvk_cmd_buffer *cmdbuf,
+       if (loc == MESA_VK_ATTACHMENT_UNUSED)
+          continue;
+ 
+-      if (!(fs_info->outputs_written & BITFIELD_BIT(FRAG_RESULT_DATA0 + loc)))
++      if (!fs_info || !(fs_info->outputs_written & BITFIELD_BIT(FRAG_RESULT_DATA0 + loc)))
+          continue;
+ 
+       /* At this point, we know it's mapped to a shader location. */
+diff --git a/src/panfrost/vulkan/panvk_vX_cmd_frame_shaders.c b/src/panfrost/vulkan/panvk_vX_cmd_frame_shaders.c
+index 137c8dd..651583e 100644
+--- a/src/panfrost/vulkan/panvk_vX_cmd_frame_shaders.c
++++ b/src/panfrost/vulkan/panvk_vX_cmd_frame_shaders.c
+@@ -762,12 +762,18 @@ cmd_emit_dcd(struct panvk_cmd_buffer *cmdbuf,
+       cfg.maximum_z = 1.0;
+       cfg.shader.resources = res_table.gpu | res_table_size;
+       cfg.shader.shader = panvk_priv_mem_dev_addr(shader->spd);
++#if PAN_ARCH >= 10
+       cfg.shader.thread_storage = cmdbuf->state.gfx.tsd;
++#else
++      cfg.shader.thread_storage = cmdbuf->cur_batch->tls.gpu;
++#endif
+       cfg.shader.fau_count = sizeof(struct panvk_fb_sysvals) / FAU_WORD_SIZE;
+       cfg.shader.fau = faus.gpu;
+ #endif
++#if PAN_ARCH >= 10
+       cfg.flags_2.write_mask = rt_written;
+       cfg.flags_2.read_mask = rt_read;
++#endif
+ #if PAN_ARCH >= 11
+       cfg.flags_2.no_shader_depth_read =
+          !(locations_read & BITFIELD_BIT(FRAG_RESULT_DEPTH));
+diff --git a/src/panfrost/vulkan/panvk_vX_descriptor_set.c b/src/panfrost/vulkan/panvk_vX_descriptor_set.c
+index 578e278..6253ce7 100644
+--- a/src/panfrost/vulkan/panvk_vX_descriptor_set.c
++++ b/src/panfrost/vulkan/panvk_vX_descriptor_set.c
+@@ -116,9 +116,16 @@ write_sampler_desc(struct panvk_descriptor_set *set,
+          return;
+       sampler = binding_layout->immutable_samplers[elem];
+    } else {
++      if (pImageInfo->sampler == VK_NULL_HANDLE) {
++         write_nulldesc(set, binding, elem);
++         return;
++      }
+       sampler = panvk_sampler_from_handle(pImageInfo->sampler);
+    }
+-   assert(sampler);
++   if (!sampler) {
++      write_nulldesc(set, binding, elem);
++      return;
++   }
+    write_desc(set, binding, elem, &sampler->descs[0]);
+ }
+ 
+@@ -181,11 +188,16 @@ write_combined_image_sampler(struct panvk_descriptor_set *set,
+          write_desc_data(set, binding, elem, tex_size, sampler->descs,
+                          sampler->desc_count * PANVK_DESCRIPTOR_SIZE);
+    } else {
+-      assert(pImageInfo->sampler);
+-      const struct panvk_sampler *sampler =
+-         panvk_sampler_from_handle(pImageInfo->sampler);
+-      write_desc_data(set, binding, elem, tex_size, sampler->descs,
+-                      sampler->desc_count * PANVK_DESCRIPTOR_SIZE);
++      if (pImageInfo->sampler == VK_NULL_HANDLE) {
++         uint8_t zero_desc[PANVK_DESCRIPTOR_SIZE] = { 0 };
++         write_desc_data(set, binding, elem, tex_size, zero_desc,
++                         PANVK_DESCRIPTOR_SIZE);
++      } else {
++         const struct panvk_sampler *sampler =
++            panvk_sampler_from_handle(pImageInfo->sampler);
++         write_desc_data(set, binding, elem, tex_size, sampler->descs,
++                         sampler->desc_count * PANVK_DESCRIPTOR_SIZE);
++      }
+    }
+ 
+    if (pImageInfo->imageView == VK_NULL_HANDLE) {
+diff --git a/src/panfrost/vulkan/panvk_vX_device.c b/src/panfrost/vulkan/panvk_vX_device.c
+index b428348..b5aa934 100644
+--- a/src/panfrost/vulkan/panvk_vX_device.c
++++ b/src/panfrost/vulkan/panvk_vX_device.c
+@@ -513,9 +513,17 @@ panvk_per_arch(create_device)(struct panvk_physical_device *physical_device,
+       .free = panvk_kmod_free,
+       .priv = &device->vk.alloc,
+    };
++   int dev_fd = os_dupfd_cloexec(physical_device->kmod.dev->fd);
+    device->kmod.dev = pan_kmod_dev_create(
+-      os_dupfd_cloexec(physical_device->kmod.dev->fd),
+-      physical_device->kmod.dev->flags, &device->kmod.allocator);
++      dev_fd, physical_device->kmod.dev->flags, &device->kmod.allocator);
++   if (!device->kmod.dev && access("/dev/mali0", R_OK | W_OK) == 0) {
++      close(dev_fd);
++      dev_fd = open("/dev/mali0", O_RDWR | O_CLOEXEC);
++      if (dev_fd >= 0) {
++         device->kmod.dev = pan_kmod_dev_create(
++            dev_fd, physical_device->kmod.dev->flags, &device->kmod.allocator);
++      }
++   }
+ 
+    if (!device->kmod.dev) {
+       result = panvk_errorf(instance, VK_ERROR_OUT_OF_HOST_MEMORY,
+diff --git a/src/panfrost/vulkan/panvk_vX_physical_device.c b/src/panfrost/vulkan/panvk_vX_physical_device.c
+index c342e59..d93dfd7 100644
+--- a/src/panfrost/vulkan/panvk_vX_physical_device.c
++++ b/src/panfrost/vulkan/panvk_vX_physical_device.c
+@@ -50,7 +50,10 @@ panvk_per_arch(get_physical_device_extensions)(
+       .KHR_calibrated_timestamps =
+          device->kmod.dev->props.gpu_can_query_timestamp,
+       .KHR_compute_shader_derivatives = PAN_ARCH >= 9,
+-      .KHR_cooperative_matrix = PAN_ARCH >= 11,
++      /* Intentionally OFF by default on Mali (llama.cpp #30006 2.4x prefill
++       * regression due to 32 KB maxComputeSharedMemorySize); opt-in via env. */
++      .KHR_cooperative_matrix = (PAN_ARCH >= 11) &&
++         (getenv("PARSNIP_COOP_MATRIX") && strcmp(getenv("PARSNIP_COOP_MATRIX"), "1") == 0),
+       .KHR_copy_commands2 = true,
+       .KHR_copy_memory_indirect = PAN_ARCH >= 10,
+       .KHR_create_renderpass2 = true,
+@@ -76,7 +79,8 @@ panvk_per_arch(get_physical_device_extensions)(
+       .KHR_image_format_list = true,
+       .KHR_imageless_framebuffer = true,
+       .KHR_index_type_uint8 = true,
+-      .KHR_internally_synchronized_queues = true,
++      .KHR_internally_synchronized_queues =
++         instance->vk.app_info.api_version >= VK_API_VERSION_1_1,
+       .KHR_line_rasterization = true,
+       .KHR_load_store_op_none = true,
+       .KHR_maintenance1 = true,
+@@ -97,7 +101,7 @@ panvk_per_arch(get_physical_device_extensions)(
+       .KHR_pipeline_library = true,
+       .KHR_push_descriptor = true,
+       .KHR_relaxed_block_layout = true,
+-      .KHR_robustness2 = PAN_ARCH >= 10,
++      .KHR_robustness2 = PAN_ARCH >= 9,
+       .KHR_sampler_mirror_clamp_to_edge = true,
+       .KHR_sampler_ycbcr_conversion = true,
+       .KHR_separate_depth_stencil_layouts = true,
+@@ -206,9 +210,9 @@ panvk_per_arch(get_physical_device_extensions)(
+       .EXT_primitive_topology_list_restart = true,
+       .EXT_provoking_vertex = true,
+       .EXT_queue_family_foreign = true,
+-      .EXT_rasterization_order_attachment_access = PAN_ARCH >= 10,
++      .EXT_rasterization_order_attachment_access = PAN_ARCH >= 9,
+       .EXT_rgba10x6_formats = PAN_ARCH >= 11,
+-      .EXT_robustness2 = PAN_ARCH >= 10,
++      .EXT_robustness2 = PAN_ARCH >= 9,
+       .EXT_sampler_filter_minmax = PAN_ARCH >= 10,
+       .EXT_scalar_block_layout = true,
+       .EXT_separate_stencil_usage = true,
+@@ -253,7 +257,7 @@ panvk_per_arch(get_physical_device_extensions)(
+       .ARM_shader_core_builtins = true,
+       .ARM_shader_core_properties = true,
+       .ARM_scheduling_controls = true,
+-      .ARM_rasterization_order_attachment_access = PAN_ARCH >= 10,
++      .ARM_rasterization_order_attachment_access = PAN_ARCH >= 9,
+    };
+ }
+ 
+@@ -319,7 +323,7 @@ panvk_per_arch(get_physical_device_features)(
+       .sampleRateShading = true,
+       .dualSrcBlend = true,
+       .logicOp = true,
+-      .multiDrawIndirect = PAN_ARCH >= 10,
++      .multiDrawIndirect = PAN_ARCH >= 9,
+       .drawIndirectFirstInstance = true,
+       .depthClamp = true,
+       .depthBiasClamp = true,
+@@ -393,7 +397,7 @@ panvk_per_arch(get_physical_device_features)(
+       .storagePushConstant8 = true,
+       .shaderBufferInt64Atomics = PAN_ARCH >= 9,
+       .shaderSharedInt64Atomics = PAN_ARCH >= 9,
+-      .shaderFloat16 = PAN_ARCH >= 10,
++      .shaderFloat16 = PAN_ARCH >= 9,
+       .shaderInt8 = true,
+       /* In theory, update-after-bind is supported on bifrost, but the
+        * descriptor limits would be too low for the descriptorIndexing feature.
+@@ -491,7 +495,8 @@ panvk_per_arch(get_physical_device_features)(
+       .computeDerivativeGroupLinear = PAN_ARCH >= 9,
+ 
+       /* VK_KHR_cooperative_matrix */
+-      .cooperativeMatrix = PAN_ARCH >= 11,
++      .cooperativeMatrix = (PAN_ARCH >= 11) &&
++         (getenv("PARSNIP_COOP_MATRIX") && strcmp(getenv("PARSNIP_COOP_MATRIX"), "1") == 0),
+       .cooperativeMatrixRobustBufferAccess = false,
+ 
+       /* VK_KHR_maintenance7 */
+@@ -642,9 +647,9 @@ panvk_per_arch(get_physical_device_features)(
+       .pipelineExecutableInfo = true,
+ 
+       /* VK_KHR_robustness2 */
+-      .robustBufferAccess2 = PAN_ARCH >= 11,
+-      .robustImageAccess2 = false,
+-      .nullDescriptor = PAN_ARCH >= 10,
++      .robustBufferAccess2 = PAN_ARCH >= 9,
++      .robustImageAccess2 = PAN_ARCH >= 9,
++      .nullDescriptor = PAN_ARCH >= 9,
+ 
+       /* VK_EXT_shader_tile_image */
+       .shaderTileImageColorReadAccess = PAN_ARCH >= 9,
+@@ -746,7 +751,7 @@ panvk_per_arch(get_physical_device_features)(
+       .mutableDescriptorType = PAN_ARCH >= 9,
+ 
+       /* VK_KHR_shader_fma */
+-      .shaderFmaFloat16 = PAN_ARCH >= 10,
++      .shaderFmaFloat16 = PAN_ARCH >= 9,
+       .shaderFmaFloat32 = true,
+       .shaderFmaFloat64 = false,
+ 
+@@ -795,7 +800,7 @@ panvk_per_arch(get_physical_device_features)(
+ #endif
+ 
+       /* VK_EXT_rasterization_order_attachment_access */
+-      .rasterizationOrderColorAttachmentAccess = PAN_ARCH >= 10,
++      .rasterizationOrderColorAttachmentAccess = PAN_ARCH >= 9,
+       .rasterizationOrderDepthAttachmentAccess = PAN_ARCH >= 10,
+       .rasterizationOrderStencilAttachmentAccess = PAN_ARCH >= 10,
+ 
+@@ -823,7 +828,7 @@ get_api_version()
+    if (version_override)
+       return version_override;
+ 
+-   if (PAN_ARCH >= 10)
++   if (PAN_ARCH >= 9)
+       return VK_MAKE_API_VERSION(0, 1, 4, VK_HEADER_VERSION);
+ 
+    return VK_MAKE_API_VERSION(0, 1, 3, VK_HEADER_VERSION);
+@@ -1055,9 +1060,10 @@ panvk_per_arch(get_physical_device_properties)(
+       .storageImageSampleCounts = VK_SAMPLE_COUNT_1_BIT,
+       .maxSampleMaskWords = 1,
+       .timestampComputeAndGraphics =
+-         PAN_ARCH >= 10 && device->kmod.dev->props.gpu_can_query_timestamp,
++         PAN_ARCH >= 9 || device->kmod.dev->props.gpu_can_query_timestamp,
+       .timestampPeriod =
+-         PAN_ARCH >= 10 ? panvk_get_gpu_system_timestamp_period(device) : 0,
++         PAN_ARCH >= 10 ? panvk_get_gpu_system_timestamp_period(device)
++                        : (PAN_ARCH == 9 ? 1.0f : 0),
+       .maxClipDistances = 0,
+       .maxCullDistances = 0,
+       .maxCombinedClipAndCullDistances = 0,
+@@ -1464,7 +1470,7 @@ panvk_per_arch(get_physical_device_properties)(
+ 
+    snprintf(properties->driverName, VK_MAX_DRIVER_NAME_SIZE, "panvk");
+    snprintf(properties->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
+-            "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
++            "Mesa " PACKAGE_VERSION " (Parsnip v0.1.0-alpha.3)");
+ 
+    if (instance->drirc.misc.enable_gs_xfb) {
+       properties->maxGeometryShaderInvocations = 32;
+diff --git a/src/panfrost/vulkan/panvk_vX_query_pool.c b/src/panfrost/vulkan/panvk_vX_query_pool.c
+index 65db1d4..8a199d1 100644
+--- a/src/panfrost/vulkan/panvk_vX_query_pool.c
++++ b/src/panfrost/vulkan/panvk_vX_query_pool.c
+@@ -70,6 +70,11 @@ panvk_per_arch(CreateQueryPool)(VkDevice _device,
+       reports_per_query = 1;
+       break;
+    }
++#else
++   case VK_QUERY_TYPE_TIMESTAMP: {
++      reports_per_query = 1;
++      break;
++   }
+ #endif
+    default:
+       UNREACHABLE("Unsupported query type");
+@@ -283,6 +288,12 @@ panvk_per_arch(GetQueryPoolResults)(VkDevice _device, VkQueryPool queryPool,
+                cpu_write_query_result(dst, 0, flags, src[0].value);
+             break;
+          }
++#else
++         case VK_QUERY_TYPE_TIMESTAMP: {
++            if (write_results)
++               cpu_write_query_result(dst, 0, flags, src[0].value);
++            break;
++         }
+ #endif
+          default:
+             UNREACHABLE("Unsupported query type");
+diff --git a/src/util/u_gralloc/u_gralloc_fallback.c b/src/util/u_gralloc/u_gralloc_fallback.c
+index 44fb32d..a726cd2 100644
+--- a/src/util/u_gralloc/u_gralloc_fallback.c
++++ b/src/util/u_gralloc/u_gralloc_fallback.c
+@@ -142,9 +142,24 @@ fallback_gralloc_get_buffer_info(struct u_gralloc *gralloc,
+    }
+ 
+    out->drm_fourcc = drm_fourcc;
+-   out->modifier = DRM_FORMAT_MOD_INVALID;
++   out->modifier = DRM_FORMAT_MOD_LINEAR;
+    out->num_planes = num_planes;
+    out->fds[0] = hnd->handle->data[0];
++   for (int i = 0; i < hnd->handle->numFds; i++) {
++      int fd = hnd->handle->data[i];
++      if (fd < 0)
++         continue;
++      char lp[64], target[64];
++      snprintf(lp, sizeof(lp), "/proc/self/fd/%d", fd);
++      ssize_t n = readlink(lp, target, sizeof(target) - 1);
++      if (n > 0) {
++         target[n] = '\0';
++         if (strstr(target, "dmabuf") != NULL) {
++            out->fds[0] = fd;
++            break;
++         }
++      }
++   }
+    out->strides[0] = stride;
+ 
+ #ifdef HAS_FREEDRENO
+diff --git a/src/vulkan/runtime/vk_android.c b/src/vulkan/runtime/vk_android.c
+index 11b8564..b7b617a 100644
+--- a/src/vulkan/runtime/vk_android.c
++++ b/src/vulkan/runtime/vk_android.c
+@@ -133,6 +133,10 @@ vk_android_hal_open(const struct hw_module_t *mod, const char *id,
+             NULL, "vkGetInstanceProcAddr"),
+    };
+ 
++   extern void panvk_bcn_wrap_hal_device(hwvulkan_device_t *hal_dev) __attribute__((weak));
++   if (panvk_bcn_wrap_hal_device)
++      panvk_bcn_wrap_hal_device(hal_dev);
++
+    *dev = &hal_dev->common;
+    return 0;
+ }
+@@ -179,9 +183,10 @@ vk_gralloc_to_drm_explicit_layout(
+       VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT;
+    out->pPlaneLayouts = out_layouts;
+ 
+-   out->drmFormatModifier = info.modifier;
+-   out->drmFormatModifierPlaneCount = info.num_planes;
+-   for (size_t i = 0; i < info.num_planes; i++) {
++   out->drmFormatModifier =
++      (info.modifier == DRM_FORMAT_MOD_INVALID) ? DRM_FORMAT_MOD_LINEAR : info.modifier;
++   out->drmFormatModifierPlaneCount = info.num_planes ? info.num_planes : 1;
++   for (size_t i = 0; i < out->drmFormatModifierPlaneCount; i++) {
+       out_layouts[i].offset = info.offsets[i];
+       out_layouts[i].rowPitch = info.strides[i];
+    }
+@@ -208,6 +213,41 @@ vk_gralloc_to_drm_explicit_layout(
+    return VK_SUCCESS;
+ }
+ 
++static int
++vk_android_pick_dmabuf_fd(const native_handle_t *handle)
++{
++   for (int i = 0; i < handle->numFds; i++) {
++      int fd = handle->data[i];
++      if (fd < 0)
++         continue;
++      char lp[64], target[128];
++      snprintf(lp, sizeof(lp), "/proc/self/fd/%d", fd);
++      ssize_t n = readlink(lp, target, sizeof(target) - 1);
++      if (n > 0) {
++         target[n] = '\0';
++         if (strstr(target, "dmabuf") != NULL)
++            return fd;
++      }
++   }
++   for (int i = 0; i < handle->numFds; i++) {
++      int fd = handle->data[i];
++      if (fd < 0)
++         continue;
++      char lp[64], target[128];
++      snprintf(lp, sizeof(lp), "/proc/self/fd/%d", fd);
++      ssize_t n = readlink(lp, target, sizeof(target) - 1);
++      if (n > 0) {
++         target[n] = '\0';
++         if (strstr(target, "gralloc_extra") || strstr(target, "memfd") ||
++             strstr(target, "ashmem") || strstr(target, "sync_file"))
++            continue;
++      }
++      if (lseek(fd, 0, SEEK_END) > 0)
++         return fd;
++   }
++   return handle->data[0];
++}
++
+ VkResult
+ vk_android_import_anb_memory(struct vk_device *device,
+                              struct vk_image *image,
+@@ -216,7 +256,7 @@ vk_android_import_anb_memory(struct vk_device *device,
+ {
+    assert(anb && anb->handle && anb->handle->numFds > 0);
+ 
+-   int dma_buf_fd = anb->handle->data[0];
++   int dma_buf_fd = vk_android_pick_dmabuf_fd(anb->handle);
+ 
+    /* Query image memory requirements for size and supported memory types */
+    VkMemoryRequirements mem_reqs;
+@@ -453,6 +493,16 @@ setup_gralloc0_usage(VkFormat format, VkImageUsageFlags image_usage,
+    if (!gralloc_usage)
+       return VK_ERROR_FORMAT_NOT_SUPPORTED;
+ 
++#ifndef USE_IMAPPER4_METADATA_API
++   /* Without IMapper4 metadata queries, u_gralloc_fallback imports swapchain
++    * ANativeWindowBuffers as DRM_FORMAT_MOD_LINEAR. Request CPU read/write
++    * usage so OEM Gralloc (MediaTek/Exynos/Kirin/Tensor) allocates linear
++    * buffers instead of AFBC, preventing AFBC-vs-Linear black screens. */
++   const char *allow_afbc = getenv("PARSNIP_SWAPCHAIN_ALLOW_AFBC");
++   if (!allow_afbc || allow_afbc[0] != '1')
++      gralloc_usage |= GRALLOC_USAGE_SW_READ_OFTEN | GRALLOC_USAGE_SW_WRITE_OFTEN;
++#endif
++
+    *out_gralloc_usage = gralloc_usage;
+ 
+    return VK_SUCCESS;
+@@ -617,13 +667,15 @@ vk_common_QueueSignalReleaseImageANDROID(VkQueue _queue,
+    if (result != VK_SUCCESS)
+       return result;
+ 
+-   const VkSemaphoreGetFdInfoKHR get_fd = {
+-      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR,
+-      .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+-      .semaphore = queue->anb_semaphore,
+-   };
+-   return device->dispatch_table.GetSemaphoreFdKHR(vk_device_to_handle(device),
+-                                                   &get_fd, pNativeFenceFd);
++   /* On mali_kbase Android WSI, drain the present queue and return -1
++    * (already-signaled HAL fence) instead of exporting a userspace eventfd
++    * that would fail SurfaceFlinger/HWComposer SYNC_IOC_MERGE (ENOTTY). */
++   result = device->dispatch_table.QueueWaitIdle(_queue);
++   if (result != VK_SUCCESS)
++      return result;
++
++   *pNativeFenceFd = -1;
++   return VK_SUCCESS;
+ }
+ 
+ #if ANDROID_API_LEVEL >= 26
+@@ -658,6 +710,10 @@ vk_common_GetSwapchainGrallocUsage2ANDROID(
+       *grallocProducerUsage |= GRALLOC1_PRODUCER_USAGE_GPU_RENDER_TARGET;
+    if (gralloc_usage & GRALLOC_USAGE_HW_TEXTURE)
+       *grallocConsumerUsage |= GRALLOC1_CONSUMER_USAGE_GPU_TEXTURE;
++   if (gralloc_usage & GRALLOC_USAGE_SW_READ_OFTEN)
++      *grallocConsumerUsage |= GRALLOC1_CONSUMER_USAGE_CPU_READ_OFTEN;
++   if (gralloc_usage & GRALLOC_USAGE_SW_WRITE_OFTEN)
++      *grallocProducerUsage |= GRALLOC1_PRODUCER_USAGE_CPU_WRITE_OFTEN;
+ 
+    /* for front buffer rendering */
+    if (swapchainImageUsage & VK_SWAPCHAIN_IMAGE_USAGE_SHARED_BIT_ANDROID)
+@@ -1258,13 +1314,14 @@ vk_common_GetAndroidHardwareBufferPropertiesANDROID(
+ 
+    const native_handle_t *handle = AHardwareBuffer_getNativeHandle(buffer);
+    assert(handle && handle->numFds > 0);
+-   pProperties->allocationSize = lseek(handle->data[0], 0, SEEK_END);
++   int dma_buf_fd = vk_android_pick_dmabuf_fd(handle);
++   pProperties->allocationSize = lseek(dma_buf_fd, 0, SEEK_END);
+ 
+    VkMemoryFdPropertiesKHR fd_props = {
+       .sType = VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR,
+    };
+    result = device->dispatch_table.GetMemoryFdPropertiesKHR(
+-      device_h, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, handle->data[0],
++      device_h, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, dma_buf_fd,
+       &fd_props);
+    if (result != VK_SUCCESS)
+       return result;
+diff --git a/src/vulkan/vulkan-android.sym b/src/vulkan/vulkan-android.sym
+index 7148e09..8689be3 100644
+--- a/src/vulkan/vulkan-android.sym
++++ b/src/vulkan/vulkan-android.sym
+@@ -1,10 +1,16 @@
+ {
+ 	global:
+-		# Andoid looks for this global in HAL modules. In the source it occurs
++		# Android looks for this global in HAL modules. In the source it occurs
+ 		# as HAL_MODULE_INFO_SYM (which is just a #define for HMI) and it's an
+ 		# instance of struct hwvulkan_module_t.
+ 		HMI;
+ 
++		# Standard Khronos Vulkan ICD entrypoints for Termux / Linux loaders
++		# (llama.cpp, mpv, FFmpeg libplacebo, Zink, ncnn, vulkaninfo).
++		vk_icdNegotiateLoaderICDInterfaceVersion;
++		vk_icdGetInstanceProcAddr;
++		vk_icdGetPhysicalDeviceProcAddr;
++
+ 	local:
+ 		# When static linking LLVM, all its symbols are public API.
+ 		# That may cause symbol collision, so explicitly demote everything.
