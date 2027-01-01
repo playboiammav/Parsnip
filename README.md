@@ -153,6 +153,12 @@ msaa2x_fallback=4x
 
 ---
 
+## Support & Hardware Testing Fund
+
+Parsnip is **100% free and open-source forever** under the MIT License. Optional contributions to the **[Hardware Testing Fund](SPONSOR.md)** go strictly toward acquiring additional ARM Mali test devices (MediaTek Dimensity CSF `v10–v14`, Exynos, Tensor, Kirin, and Unisoc) for real-silicon verification — and starring the repository or submitting `parsnip-probe` reports is appreciated just as much.
+
+---
+
 ## Credits & Upstream Attribution
 
 Parsnip is built upon the extraordinary work of the open-source graphics community:
