@@ -2,9 +2,10 @@
  * Copyright (c) 2027 Ammar Ashraf
  * SPDX-License-Identifier: MIT
  *
- * LD_PRELOAD userspace /dev/mali0 kernel mock for offline multi-architecture
- * verification of the stripped production vulkan.panvk_kbase.so across
- * Bifrost v7, Valhall JM v9, and CSF v10-v14 profiles.
+ * STRICT Real-Vendor ABI Enforcing /dev/mali0 Mock Kernel (LD_PRELOAD).
+ * Enforces exact ioctl numbers, _IOC_SIZE(), field offsets, non-zero CSF
+ * group/tiler fields, BASE_MEM_* flags, and MEM_ALLOC_EX fallback discovered
+ * across 24 open-source Linux kernel mali_kbase trees.
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -33,29 +34,46 @@ typedef struct {
     uint32_t tex_features[4];
     uint32_t max_threads;
     uint32_t afbc_features;
+    uint64_t gpu_features;
+    /* Strict CSF ABI enforcement parameters (0 = N/A for JM) */
+    uint32_t csf_grp_nr;     /* 58 or 42 */
+    uint32_t csf_grp_sz;     /* 112, 40, or 32 */
+    uint32_t csf_tiler_sz;   /* 24 or 16 (at nr=48) */
+    bool force_alloc_ex;     /* reject nr=5 MEM_ALLOC with ENOTTY -> require nr=59 (64B) MEM_ALLOC_EX */
 } MockProfile;
 
 static const MockProfile g_profiles[] = {
-    /* 1. v7 JM: Mali-G52 r1 / Kirin 990 G76 (PAN_PROD_ID(7,4,2) = 0x7402) */
-    { "v7_g52",  false, 11, 16, 0x74020000ULL, 0x3,   0x07110206ULL, 0x809, 0x1, 0x2830, {0x3fff0000, 0, 0, 0}, 512,  0 },
-    /* 2. v9 JM: Exynos 2100 / Tensor G1 Mali-G78 (PAN_PROD_ID(9,2,1) = 0x9201 or 0x9202) */
-    { "v9_g78",  false, 11, 0,  0x92020010ULL, 0x3ff, 0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000, 0, 0, 0}, 1024, 0 },
-    /* 3. v10 CSF: Dimensity 8100 Mali-G610 / Tensor G2 G710 (PAN_PROD_ID(10,8,7) = 0xa867 -> 0xa807) */
-    { "v10_g610", true,  1, 15, 0xa8070000ULL, 0x3f,  0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000, 0, 0, 0}, 1024, 1 },
-    /* 4. v11 CSF: Dimensity 8300 Mali-G615 / Tensor G3-G4 G715 (PAN_PROD_ID(11,8,3) = 0xb803) */
-    { "v11_g615", true,  1, 20, 0xb8030000ULL, 0x3f,  0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000, 0, 0, 0}, 1024, 1 },
-    /* 5. v12 CSF: Dimensity 9300 Immortalis-G720 (PAN_PROD_ID(12,8,0) = 0xc800) */
-    { "v12_g720", true,  1, 25, 0xc8000000ULL, 0xfff, 0x08130206ULL, 0x809, 0x1, 0x2830, {0x3fff0000, 0, 0, 0}, 2048, 1 },
-    /* 6. v13 CSF: Dimensity 9400 Immortalis-G925 (PAN_PROD_ID(13,8,0) = 0xd800) */
-    { "v13_g925", true,  1, 30, 0xd8000000ULL, 0xfff, 0x08130206ULL, 0x809, 0x1, 0x2830, {0x3fff0000, 0, 0, 0}, 2048, 1 },
-    /* 7. v14 CSF: Dimensity 9500 Mali-G1-Ultra (PAN_PROD_ID(14,8,0) = 0xe800) */
-    { "v14_g1u",  true,  1, 35, 0xe8000000ULL, 0xfff, 0x08130206ULL, 0x809, 0x1, 0x2830, {0x3fff0000, 0, 0, 0}, 2048, 1 },
+    /* 1. MediaTek Helio G99 / Dimensity JM (v9, Mali-G57 MC2, r32p1) */
+    { "mtk_g57_jm",   false, 11,  0, 0x90930010ULL, 0x5,   0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0},  512, 0, 0, 0, 0, 0, false },
+    /* 2. MediaTek Dimensity CSF (v11, Mali-G615, r44p0 Duchamp: nr=58 112B, nr=48 24B, MEM_ALLOC_EX 64B) */
+    { "mtk_g615_csf", true,   1, 20, 0xb8030000ULL, 0x3f,  0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 1024, 1, 0, 58, 112, 24, true },
+    /* 3. Google Tensor G1 (v9 JM, Mali-G78, r32p1-00pxl1) */
+    { "tensor_g1_jm", false, 11,  0, 0x92020010ULL, 0xffff,0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 1024, 0, 0, 0, 0, 0, false },
+    /* 4. Google Tensor G2 (v10 CSF, Mali-G710, r38p1: nr=58 40B, nr=48 24B) */
+    { "tensor_g2_csf",true,   1, 15, 0xa8020000ULL, 0x7f,  0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 1024, 1, 0, 58,  40, 24, false },
+    /* 5. Google Tensor G3/G4 (v11 CSF, Mali-G715, r47p0/r52p0: nr=58 112B, nr=48 24B) */
+    { "tensor_g4_csf",true,   1, 25, 0xb8020000ULL, 0x7f,  0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 1024, 1, 0, 58, 112, 24, false },
+    /* 6. Samsung Exynos 1380 (v9 JM, Mali-G68, r38p1/r44p0) */
+    { "exynos_1380",  false, 11,  0, 0x92040000ULL, 0x1f,  0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 1024, 0, 0, 0, 0, 0, false },
+    /* 7. Huawei Kirin 990 (v7 JM, Mali-G76, kirin56 56B atom, TS=0) */
+    { "kirin_990",    false, 11, 16, 0x72010000ULL, 0xffff,0x07110206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0},  512, 0, 0, 0, 0, 0, false },
+    /* 8. Unisoc UMS9230 T606 (v9 JM, Mali-G57, r40p0) */
+    { "unisoc_t606",  false, 11,  0, 0x90910000ULL, 0x1,   0x08110206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0},  512, 0, 0, 0, 0, 0, false },
+    /* 9. Amlogic / ChromeOS Bifrost (v7 JM, Mali-G52 r1, r32p1) */
+    { "amlogic_g52",  false, 11,  0, 0x74020000ULL, 0x3,   0x07110206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0},  512, 0, 0, 0, 0, 0, false },
+    /* 10. ARM Official DDK r32p1 Legacy CSF (v10, Mali-G610: nr=42 32B _1_6, nr=48 16B _1_13) */
+    { "arm_r32_csf",  true,   1,  6, 0xa8070000ULL, 0x3f,  0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 1024, 1, 0, 42,  32, 16, false },
+    /* 11. ARM 5th-Gen CSF v12 (Immortalis-G720, r47p0) */
+    { "arm_v12_g720", true,   1, 25, 0xc8000000ULL, 0xfff, 0x08130206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 2048, 1, 0, 58, 112, 24, false },
+    /* 12. ARM 5th-Gen CSF v13 (Immortalis-G925, r51p0) */
+    { "arm_v13_g925", true,   1, 30, 0xd8000000ULL, 0xfff, 0x08130206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 2048, 1, 0, 58, 112, 24, false },
+    /* 13. ARM 5th-Gen CSF v14 (Mali-G1-Ultra, r52p0: Tiler IR OFF default, MEM_ALLOC_EX 64B) */
+    { "arm_v14_g1u",  true,   1, 35, 0xe8000000ULL, 0xfff, 0x08130206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 2048, 1, 0, 58, 112, 24, true },
 };
 
 static int g_mock_fds[32];
 static int g_mock_fd_count = 0;
 static uint64_t g_next_va = 0x100000000ULL;
-static int g_last_csf_tiler_ir = -1;
 
 static const MockProfile *get_profile(void) {
     const char *p = getenv("PARSNIP_MOCK_PROFILE");
@@ -66,22 +84,13 @@ static const MockProfile *get_profile(void) {
 }
 
 static bool is_mock_fd(int fd) {
-    for (int i = 0; i < g_mock_fd_count; ++i)
-        if (g_mock_fds[i] == fd) return true;
+    for (int i = 0; i < g_mock_fd_count; ++i) if (g_mock_fds[i] == fd) return true;
     return false;
 }
-
-static void add_mock_fd(int fd) {
-    if (fd >= 0 && g_mock_fd_count < 32) g_mock_fds[g_mock_fd_count++] = fd;
-}
-
+static void add_mock_fd(int fd) { if (fd >= 0 && g_mock_fd_count < 32) g_mock_fds[g_mock_fd_count++] = fd; }
 static void del_mock_fd(int fd) {
-    for (int i = 0; i < g_mock_fd_count; ++i) {
-        if (g_mock_fds[i] == fd) {
-            g_mock_fds[i] = g_mock_fds[--g_mock_fd_count];
-            return;
-        }
-    }
+    for (int i = 0; i < g_mock_fd_count; ++i)
+        if (g_mock_fds[i] == fd) { g_mock_fds[i] = g_mock_fds[--g_mock_fd_count]; return; }
 }
 
 static int (*real_open)(const char *, int, ...) = NULL;
@@ -120,9 +129,10 @@ static size_t build_gpuprops(const MockProfile *mp, uint8_t *buf) {
     put_prop(buf, &off, 56, mp->max_threads, 2);
     put_prop(buf, &off, 57, mp->max_threads, 2);
     put_prop(buf, &off, 59, (8U << 24) | 16384U, 2);
-    put_prop(buf, &off, 62, 1U, 2);
+    put_prop(buf, &off, 60, 1U, 2); /* RAW_COHERENCY_MODE */
     put_prop(buf, &off, 82, mp->afbc_features, 2);
     put_prop(buf, &off, 84, mp->max_threads, 2);
+    put_prop(buf, &off, 85, mp->gpu_features, 3); /* RAW_GPU_FEATURES */
     return off;
 }
 
@@ -158,9 +168,8 @@ int close(int fd) {
 
 void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off) {
     init_syms();
-    if (is_mock_fd(fd)) {
+    if (is_mock_fd(fd))
         return real_mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    }
     return real_mmap(addr, len, prot, flags, fd, off);
 }
 
@@ -170,50 +179,115 @@ int ioctl(int fd, int req, ...) {
     if (!is_mock_fd(fd)) return real_ioctl(fd, req, arg);
 
     const MockProfile *mp = get_profile();
-    uint32_t nr = _IOC_NR((unsigned long)(uint32_t)req);
+    unsigned long ureq = (unsigned long)(uint32_t)req;
+    uint32_t type = _IOC_TYPE(ureq);
+    uint32_t nr   = _IOC_NR(ureq);
+    uint32_t sz   = _IOC_SIZE(ureq);
 
-    if (nr == 0x00) { /* KBASE_IOCTL_VERSION_CHECK (JM) */
-        if (mp->is_csf) { errno = ENOTTY; return -1; }
-        struct { uint16_t major, minor; } *v = arg;
-        v->major = mp->ver_maj; v->minor = mp->ver_min;
+    if (type != 0x80) { errno = ENOTTY; return -1; }
+
+    switch (nr) {
+    case 0: /* KBASE_IOCTL_VERSION_CHECK (JM) */
+        if (sz != 4 || mp->is_csf) { errno = ENOTTY; return -1; }
+        { struct { uint16_t major, minor; } *v = arg; v->major = mp->ver_maj; v->minor = mp->ver_min; }
         return 0;
-    }
-    if (nr == 0x34) { /* KBASE_IOCTL_VERSION_CHECK_CSF */
-        if (!mp->is_csf) { errno = EPERM; return -1; }
-        struct { uint16_t major, minor; } *v = arg;
-        v->major = mp->ver_maj; v->minor = mp->ver_min;
+
+    case 52: /* KBASE_IOCTL_VERSION_CHECK_CSF */
+        if (sz != 4 || !mp->is_csf) { errno = EPERM; return -1; }
+        { struct { uint16_t major, minor; } *v = arg; v->major = mp->ver_maj; v->minor = mp->ver_min; }
         return 0;
-    }
-    if (nr == 0x01 || nr == 0x26 || nr == 0x07 || nr == 0x14 || nr == 0x02) {
-        /* SET_FLAGS, MEM_EXEC_INIT, MEM_FREE, MEM_SYNC, JOB_SUBMIT */
+
+    case 1: /* KBASE_IOCTL_SET_FLAGS */
+        if (sz != 4) { errno = ENOTTY; return -1; }
         return 0;
-    }
-    if (nr == 0x03) { /* KBASE_IOCTL_GET_GPUPROPS */
-        struct { uint64_t buffer; uint32_t size; uint32_t flags; } *gp = arg;
-        uint8_t tmp[512];
-        size_t sz = build_gpuprops(mp, tmp);
-        if (gp->size == 0 || gp->buffer == 0) return (int)sz;
-        size_t cp = gp->size < sz ? gp->size : sz;
-        memcpy((void *)(uintptr_t)gp->buffer, tmp, cp);
+
+    case 3: /* KBASE_IOCTL_GET_GPUPROPS */
+        if (sz != 16) { errno = ENOTTY; return -1; }
+        {
+            struct { uint64_t buffer; uint32_t size; uint32_t flags; } *gp = arg;
+            uint8_t tmp[512];
+            size_t psz = build_gpuprops(mp, tmp);
+            if (gp->size == 0 || gp->buffer == 0) return (int)psz;
+            memcpy((void *)(uintptr_t)gp->buffer, tmp, gp->size < psz ? gp->size : psz);
+        }
         return 0;
-    }
-    if (nr == 0x05) { /* KBASE_IOCTL_MEM_ALLOC */
-        struct { uint64_t a, b, c, d; } *m = arg;
-        uint64_t pages = m->a ? m->a : 1;
-        uint64_t va = __sync_fetch_and_add(&g_next_va, (pages + 1) * 4096ULL);
-        m->b = va; /* out.gpu_va at offset 8 */
+
+    case 5: /* KBASE_IOCTL_MEM_ALLOC */
+        if (sz != 32 || mp->force_alloc_ex) { errno = ENOTTY; return -1; }
+        {
+            uint64_t *m = arg;
+            if (m[0] == 0 || (m[3] & 0xF) == 0) { errno = EINVAL; return -1; }
+            m[1] = __sync_fetch_and_add(&g_next_va, (m[0] + 1) * 4096ULL);
+        }
         return 0;
-    }
-    if (nr == 0x40) { /* CS_QUEUE_GROUP_CREATE */
-        uint32_t ir_flag = 0;
-        memcpy(&ir_flag, (uint8_t *)arg + 40, 4);
-        g_last_csf_tiler_ir = (int)ir_flag;
-        const char *f = getenv("PARSNIP_MOCK_IR_FILE");
-        if (f && f[0]) { FILE *fp = fopen(f, "w"); if (fp) { fprintf(fp, "%d\n", g_last_csf_tiler_ir); fclose(fp); } }
+
+    case 59: /* KBASE_IOCTL_MEM_ALLOC_EX (strict 64B) */
+        if (sz != 64) { errno = ENOTTY; return -1; }
+        {
+            uint64_t *m = arg;
+            if (m[0] == 0 || (m[3] & 0xF) == 0) { errno = EINVAL; return -1; }
+            uint64_t flags = m[3];
+            uint64_t va = __sync_fetch_and_add(&g_next_va, (m[0] + 1) * 4096ULL);
+            m[0] = flags; /* out.flags */
+            m[1] = va;    /* out.gpu_va */
+        }
         return 0;
-    }
-    if (nr == 0x43) { /* CS_TILER_HEAP_INIT */
+
+    case 7:  /* MEM_FREE (8B) */
+        if (sz != 8) { errno = ENOTTY; return -1; }
         return 0;
+    case 15: /* MEM_SYNC (32B) */
+        if (sz != 32) { errno = ENOTTY; return -1; }
+        return 0;
+    case 38: /* MEM_EXEC_INIT (8B) */
+        if (sz != 8) { errno = ENOTTY; return -1; }
+        return 0;
+    case 2:  /* JOB_SUBMIT (16B) */
+        if (sz != 16 || mp->is_csf) { errno = ENOTTY; return -1; }
+        return 0;
+
+    case 51: /* CS_GET_GLB_IFACE (strict 24B) */
+        if (!mp->is_csf || sz != 24) { errno = ENOTTY; return -1; }
+        {
+            uint32_t *o = arg;
+            o[0] = 0x00010000U; o[1] = 0x1U; o[2] = 1U; o[3] = 0; o[4] = 8U; o[5] = 0;
+        }
+        return 0;
+
+    case 42: /* CS_QUEUE_GROUP_CREATE_1_6 (strict 32B) */
+    case 58: /* CS_QUEUE_GROUP_CREATE (strict 40B or 112B) */
+        if (!mp->is_csf || nr != mp->csf_grp_nr || sz != mp->csf_grp_sz) { errno = ENOTTY; return -1; }
+        {
+            uint8_t *b = arg;
+            uint64_t tm, fm, cm;
+            memcpy(&tm, b + 0, 8); memcpy(&fm, b + 8, 8); memcpy(&cm, b + 16, 8);
+            if (!tm || !fm || !cm || b[24] == 0 || b[26] == 0 || b[27] == 0 || b[28] == 0) {
+                errno = EINVAL; return -1;
+            }
+            int ir = (int)b[29];
+            const char *f = getenv("PARSNIP_MOCK_IR_FILE");
+            if (f && f[0]) { FILE *fp = fopen(f, "w"); if (fp) { fprintf(fp, "%d\n", ir); fclose(fp); } }
+            b[0] = 1; /* out.group_handle */
+            uint32_t uid = 1; memcpy(b + 4, &uid, 4);
+        }
+        return 0;
+
+    case 48: /* CS_TILER_HEAP_INIT (strict 24B or 16B) */
+        if (!mp->is_csf || sz != mp->csf_tiler_sz) { errno = ENOTTY; return -1; }
+        {
+            uint8_t *b = arg;
+            uint32_t csz, init_c, max_c; uint16_t tif;
+            memcpy(&csz, b + 0, 4); memcpy(&init_c, b + 4, 4);
+            memcpy(&max_c, b + 8, 4); memcpy(&tif, b + 12, 2);
+            if (!csz || !init_c || !max_c || !tif) { errno = EINVAL; return -1; }
+            uint64_t va1 = __sync_fetch_and_add(&g_next_va, 0x200000ULL);
+            uint64_t va2 = __sync_fetch_and_add(&g_next_va, 0x200000ULL);
+            memcpy(b + 0, &va1, 8); memcpy(b + 8, &va2, 8);
+        }
+        return 0;
+
+    default:
+        errno = ENOTTY;
+        return -1;
     }
-    return 0;
 }

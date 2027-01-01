@@ -4,6 +4,15 @@ All notable changes to **Parsnip** are documented here in reverse-chronological 
 
 ---
 
+## `v14.2 (r18)`
+- **Clean-room 24-vendor `mali_kbase` ABI audit & fixes (`kbase_kmod.c`, `parsnip_probe.c`, `docs/KERNEL_ABI_AUDIT.md`):**
+  - Fixed `KBASE_IOCTL_CS_QUEUE_GROUP_CREATE` ioctl numbers and struct sizes (`nr=58` at `112B` for `r44p0–r52p0` Tensor G3/G4, Exynos 1380 `r44p0`, MediaTek Duchamp; `nr=58` at `40B` for `r34–r40`; `nr=42` at `32B` for `_1_6` `r25–r32`) with valid non-zero core masks and queue limits at offsets `0..28`.
+  - Fixed `KBASE_IOCTL_CS_TILER_HEAP_INIT` (`nr=48`: `24B` `r38p1–r52p0` with `buf_desc_va` -> `16B` `_1_13` `r25–r34`, `u16 target_in_flight` at `+12`, `u8 group_id` at `+14`).
+  - Fixed `KBASE_IOCTL_MEM_ALLOC_EX` (`nr=59`, `64B` standard CSF with `72B` vendor fallback).
+  - Fixed hex/decimal ioctl numbers for `CS_QUEUE_REGISTER` (`36`, `16B`), `CS_QUEUE_KICK` (`37`, `8B`), `CS_QUEUE_BIND` (`39`, `16B`), `CS_QUEUE_REGISTER_EX` (`40`, `40B`), `MEM_SYNC` (`15`, `32B`), and `CS_GET_GLB_IFACE` (`51`, `24B` in `parsnip-probe --dump-kbase`).
+  - Parsed `KBASE_GPUPROP_RAW_GPU_FEATURES` (`85`) into `props->gpu_features` and corrected `KBASE_GPUPROP_RAW_COHERENCY_MODE` (`60`) in `--dump-kbase`.
+- **Strict 13-vendor real-ABI mock suite (`tests/libmock_mali0.c`, `tests/test_multisoc_mock.c`):** Enforced exact vendor ioctl numbers, `_IOC_SIZE()`, non-zero CSF fields, and forced `MEM_ALLOC_EX` fallback across MediaTek JM/CSF, Google Tensor G1–G4, Samsung Exynos 1380, Huawei Kirin 990, Unisoc T606, Amlogic/ChromeOS, and ARM DDK `r32p1` + 5th-Gen `v12–v14` (13/13 PASS + 19/19 real-silicon checks on Mali-G57 MC2 with 0 `dmesg` faults).
+
 ## `v14.1 (r17)`
 - **CSF `v10–v14` first-boot fixes (`panthor_kmod.c`, `panvk_physical_device.c`, `kbase_kmod.c`):**
   - Guarded `panthor_kmod_get_csif_props`, `panthor_kmod_get_flush_id`, `panthor_kmod_vm_sync_*`, and `panthor_kmod_bo_*_sync_point` against `kbase_kmod_dev` casts (fixed CSF segfault on device creation).

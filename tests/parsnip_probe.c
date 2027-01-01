@@ -36,7 +36,7 @@ static const struct {
     char desc[160];
 } g_parsnip_probe_provenance __attribute__((section(".note.parsnip"), used, aligned(4))) = {
     8, 160, 0x50415253U, "PARSNIP",
-    "Parsnip Hardware Probe CLI | v14.1-r17 | Copyright (c) 2027 Ammar Ashraf | License: MIT | Official: https://github.com/playboiammav/Parsnip"
+    "Parsnip Hardware Probe CLI | v14.2-r18 | Copyright (c) 2027 Ammar Ashraf | License: MIT | Official: https://github.com/playboiammav/Parsnip"
 };
 
 typedef VkResult (VKAPI_CALL *PFN_vk_icdNegotiateLoaderICDInterfaceVersion)(uint32_t *);
@@ -102,7 +102,7 @@ static int run_dump_kbase(void) {
     __system_property_get("ro.build.version.sdk", sdk);
 #endif
     printf("```text\n");
-    printf("Parsnip --dump-kbase (v14.1-r17)\n");
+    printf("Parsnip --dump-kbase (v14.2-r18)\n");
     printf("Device:   %s | hw=%s | plat=%s | soc=%s\n", model, hw, plat, soc);
     printf("OS/Kern:  Android API %s | Linux %s %s | page=%ld (%ldK)\n", sdk, un.release, un.machine, psize, psize / 1024);
 
@@ -133,7 +133,7 @@ static int run_dump_kbase(void) {
         gp.buffer = (uint64_t)(uintptr_t)buf;
         gp.size = (uint32_t)sz;
         if (buf && ioctl(fd, (int)0x40108003U, &gp) >= 0) {
-            uint64_t gpu_id = 0, arch_id = 0, l2 = 0, tiler = 0, shader = 0, memf = 0, coh = 0;
+            uint64_t gpu_id = 0, arch_id = 0, l2 = 0, tiler = 0, shader = 0, memf = 0, coh = 0, gfeat = 0;
             size_t off = 0;
             while (off + 4 <= (size_t)sz) {
                 uint32_t hdr = 0;
@@ -148,16 +148,18 @@ static int run_dump_kbase(void) {
                 case 31: memf = val; break;
                 case 51: tiler = val; break;
                 case 55: gpu_id = val; break;
-                case 62: coh = val; break;
+                case 60: coh = val; break;
+                case 85: gfeat = val; break;
                 case 97: arch_id = val; break;
                 default: break;
                 }
             }
             printf("GPUPROPS: bytes=%d | GPU_ID=0x%016llx | ARCH_ID=0x%016llx\n",
                    sz, (unsigned long long)gpu_id, (unsigned long long)arch_id);
-            printf("FEATURES: SHADER_PRESENT=0x%llx L2=0x%llx TILER=0x%llx MEM=0x%llx COH=0x%llx\n",
+            printf("FEATURES: SHADER_PRESENT=0x%llx L2=0x%llx TILER=0x%llx MEM=0x%llx COH=0x%llx GFEAT=0x%llx\n",
                    (unsigned long long)shader, (unsigned long long)l2,
-                   (unsigned long long)tiler, (unsigned long long)memf, (unsigned long long)coh);
+                   (unsigned long long)tiler, (unsigned long long)memf,
+                   (unsigned long long)coh, (unsigned long long)gfeat);
         } else {
             printf("GPUPROPS: READ FAILED errno=%d (%s)\n", errno, strerror(errno));
         }
@@ -167,9 +169,9 @@ static int run_dump_kbase(void) {
     }
 
     if (r_csf == 0) {
-        uint8_t glb[48];
+        uint8_t glb[24];
         memset(glb, 0, sizeof(glb));
-        int rg = ioctl(fd, (int)_IOWR(0x80, 0x33, uint8_t[40]), glb);
+        int rg = ioctl(fd, (int)_IOWR(0x80, 51, uint8_t[24]), glb);
         if (rg == 0) {
             uint32_t gv = 0, gf = 0, gs = 0;
             memcpy(&gv, glb + 0, 4); memcpy(&gf, glb + 4, 4); memcpy(&gs, glb + 8, 4);
@@ -200,7 +202,7 @@ int main(int argc, char **argv) {
         explicit_path,
         "./vulkan.panvk_kbase.so",
         "/data/data/com.termux/files/usr/lib/vulkan.panvk_kbase.so",
-        "/data/user/0/com.agy/files/mali_panvk/vulkan.panvk_kbase_r17.stripped.so",
+        "/data/user/0/com.agy/files/mali_panvk/vulkan.panvk_kbase_r18.stripped.so",
     };
     void *lib = NULL;
     const char *loaded_path = NULL;

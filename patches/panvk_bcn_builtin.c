@@ -1804,7 +1804,7 @@ static void parsnip_log_session(VkPhysicalDevice phys, const InstanceData *inst)
     time_t now = time(NULL);
     const char *layout = pan_kmod_kbase_atom_layout_name ? pan_kmod_kbase_atom_layout_name() : "mtk72";
     fprintf(f,
-            "=== Parsnip v14.1-r17 Session (ts=%ld) | Copyright (c) 2027 Ammar Ashraf ===\n"
+            "=== Parsnip v14.2-r18 Session (ts=%ld) | Copyright (c) 2027 Ammar Ashraf ===\n"
             "  GPU:         %s (vendor=0x%04x device=0x%04x API=%u.%u.%u)\n"
             "  AtomLayout:  %s\n"
             "  Profile:     %s\n"

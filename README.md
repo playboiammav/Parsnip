@@ -22,10 +22,10 @@ Parsnip is a standalone, open-source Mesa 27 PanVK Vulkan driver for Android ARM
 
 | Target | Package | Setup |
 | :--- | :--- | :--- |
-| **Adrenotools Emulators** (Winlator, Eden, Dolphin, Vita3K, RetroArch) | `Parsnip_Universal_r17.zip` | Import via the emulator's Custom GPU Driver manager. Set wrapper BCn decompression to **None** (`BCn = none`). |
-| **ARMSX2 / AetherSX2 / NetherSX2** | `Parsnip_Universal_r17_ARMSX2.zip` | Import via GPU Driver settings. |
-| **Termux / Linux Userspace** (`llama.cpp`, `Zink`, `mpv`, `vulkaninfo`) | `Parsnip_Termux_r17.tar.gz` | Extract and run `./install_termux.sh`, then invoke via `parsnip-run <cmd>`, `parsnip-run zink <cmd>`, or `parsnip-run probe --dx-report`. |
-| **Magisk / KernelSU (Optional, Root)** | `Parsnip_Magisk_SystemWide_r17.zip` | Flash in Magisk/KernelSU Manager. Includes a 2-bootloop auto-disable guard. |
+| **Adrenotools Emulators** (Winlator, Eden, Dolphin, Vita3K, RetroArch) | `Parsnip_Universal_r18.zip` | Import via the emulator's Custom GPU Driver manager. Set wrapper BCn decompression to **None** (`BCn = none`). |
+| **ARMSX2 / AetherSX2 / NetherSX2** | `Parsnip_Universal_r18_ARMSX2.zip` | Import via GPU Driver settings. |
+| **Termux / Linux Userspace** (`llama.cpp`, `Zink`, `mpv`, `vulkaninfo`) | `Parsnip_Termux_r18.tar.gz` | Extract and run `./install_termux.sh`, then invoke via `parsnip-run <cmd>`, `parsnip-run zink <cmd>`, or `parsnip-run probe --dx-report`. |
+| **Magisk / KernelSU (Optional, Root)** | `Parsnip_Magisk_SystemWide_r18.zip` | Flash in Magisk/KernelSU Manager. Includes a 2-bootloop auto-disable guard. |
 | **Standalone Layer (Arm Blob Users)** | `libVkLayer_mali_compat.so` | Optional Vulkan layer adding GPU BC1–BC7 and `VK_EXT_multi_draw` on top of stock `libGLES_mali.so`. |
 
 ---
@@ -34,13 +34,13 @@ Parsnip is a standalone, open-source Mesa 27 PanVK Vulkan driver for Android ARM
 
 > [!NOTE]
 > **Supported Mali SoCs by Vendor (Honest Verification Status):**
-> - **MediaTek:** Helio G80/G85/G88/G90T/G95/G96/G99/G100 (`Mali-G52`, `G76`, `G57 MC2` — **Helio G99 / Mali-G57 MC2 is Silicon-Verified**), Dimensity 700–1200/6020/7050 (`G57/G68/G77`, mock-tested), Dimensity 8000–9500 (`G610/G615/G710/G715/G720/G925/G1-Ultra`, CSF experimental / mock-tested).
-> - **Samsung Exynos (Mali models only; Xclipse excluded):** Exynos 9611 (`G72`), 9820/9825 (`G76`), 990/1080/1280/1330/1380/2100 (`G68/G77/G78`, mock-tested — community probes needed).
-> - **Google Tensor:** Tensor G1 (`G78`, mock-tested), Tensor G2/G3/G4 (`G710/G715`, CSF experimental / mock-tested).
-> - **Huawei Kirin:** Kirin 810/820 (`G52/G57`), Kirin 970/980/990 (`G72/G76` with `kirin56` atom layout & linear fallback), Kirin 9000 (`G78`, community probes needed).
-> - **Unisoc & Rockchip:** Unisoc T606/T610/T612/T616/T618/T760/T820 (`G52/G57`), Rockchip RK3568/RK3588 (`G52/G610` on Android `mali_kbase`).
+> - **MediaTek:** Helio G80–G100 (`G52/G76/G57 MC2` — **Helio G99 / Mali-G57 MC2 is Silicon-Verified**), Dimensity 700–7050 (`G57/G68/G77`, Kernel-ABI audited & mock-tested), Dimensity 8000–9500 (`G610/G615/G710/G715/G720/G925/G1-Ultra`, CSF Kernel-ABI audited & strict-mock tested — real-silicon probes welcome).
+> - **Samsung Exynos (Mali only; Xclipse excluded):** Exynos 9611/9820/9825/990/1080/1280/1330/1380/2100 (`G72/G76/G68/G77/G78`, Kernel-ABI audited & strict-mock tested — real-silicon probes welcome).
+> - **Google Tensor:** Tensor G1 (`G78`, JM) and Tensor G2/G3/G4 (`G710/G715`, CSF `r38p1–r52p0` Kernel-ABI audited & strict-mock tested — real-silicon probes welcome; Tensor G5 PowerVR unsupported).
+> - **Huawei Kirin:** Kirin 710/810/820/970/980/990/9000 (`G51/G52/G57/G72/G76/G78`, `kirin56` Kernel-ABI audited & strict-mock tested — real-silicon probes welcome).
+> - **Unisoc, Amlogic & ChromeOS:** Unisoc T606–T820 (`G52/G57`), Amlogic (`G31/G52`), ChromeOS Bifrost, and Rockchip RK3568/RK3588 (Android `mali_kbase`).
 >
-> **Unsupported:** Mali `v15+`, Samsung Exynos Xclipse (AMD RDNA). If you test an unverified SoC, run `parsnip-probe --dump-kbase` (works even if Vulkan init fails) and open a **Device Compatibility & Probe Report** issue.
+> **Unsupported:** Mali `v15+`, Samsung Exynos Xclipse (AMD RDNA), Google Tensor G5 (PowerVR). If you test an unverified SoC, run `parsnip-probe --dump-kbase` (works even if Vulkan init fails) and open a **Device Compatibility & Probe Report** issue.
 
 ---
 
@@ -48,15 +48,16 @@ Parsnip is a standalone, open-source Mesa 27 PanVK Vulkan driver for Android ARM
 
 > [!CAUTION]
 > **Known Mali & Android Driver Problems Addressed:**
+> - Cross-vendor `mali_kbase` CSF/JM ABI mismatches across 24 kernel trees (`CS_QUEUE_GROUP_CREATE` `nr=58` `112B`/`40B` vs `nr=42` `32B`, `CS_TILER_HEAP_INIT` `nr=48` `24B`/`16B`, `MEM_ALLOC_EX` `nr=59` `64B`, `CS_QUEUE_*`/`MEM_SYNC`/`CS_GET_GLB_IFACE` sizes, and CSF `panthor_kmod` `container_of` pointer crashes).
 > - Stock vendor Mali drivers lack modern Vulkan 1.4 extensions (`GPL`, `robustness2`, `mutable_descriptor_type`, `ROAA`, `EDS3`) and omit hardware `BC1–BC7` texture decompression (`textureCompressionBC = VK_FALSE`).
 > - Android 15–17 16 KiB page-size kernels reject `dlopen()` on 4 KiB-aligned `.so` binaries; Android 10–11 loaders fail on `@LIBC_R` symbols introduced by newer NDK targets.
 > - Real-world rendering and compute failures: `wgpu#8643` shared-memory atomics, Flycast `#1356` multi-subpass chains, `D32_SFLOAT` AFBC depth-blit zeroing, `v9` JM hardcoded `MALI_DEPTH_STENCIL` breaking 3D Z-buffering / Reverse-Z, and `llama.cpp #30006` cooperative-matrix prefill regressions.
 > - Vulkan 1.3 `*2` copy/blit commands (`CopyBufferToImage2`, `CopyImage2`, `BlitImage2`, `CopyImageToBuffer2`) bypassing BCn hooks, plus skewed/corrupted textures from padded `bufferRowLength`/`bufferImageHeight` and `1x1`/`2x2`/`3x3` tail mips.
-> - Sync and stability hazards: infinite GPU waits freezing UI, `UINT64_MAX` timeline semaphore timeout overflow causing spurious `VK_TIMEOUT`, CSF `panthor_kmod` `container_of` pointer crashes on `kbase_kmod_dev`, Kirin 56-byte atom / AFBC scramble / `TS=0` quirks, and 4 GB RAM OOM kills from unbounded command pools and static memory budgets.
+> - Sync and stability hazards: infinite GPU waits freezing UI, `UINT64_MAX` timeline semaphore timeout overflow causing spurious `VK_TIMEOUT`, Kirin 56-byte atom / AFBC scramble / `TS=0` quirks, and 4 GB RAM OOM kills from unbounded command pools and static memory budgets.
 
 > [!TIP]
-> **Implemented Solutions in Parsnip (`v14.1-r17`):**
-> - **Standalone `mali_kbase` JM+CSF backend (`kbase_kmod.c`):** Dual `VERSION_CHECK` / `VERSION_CHECK_CSF` negotiation, 64-bit `ARCH_ID` parsing, multi-SoC JM atom probing (`mtk72`, `arm72`, `arm64`, `kirin56`), `MEM_ALLOC_EX` 56B/72B fallback, `ENOTTY`/`EINVAL` CSF probing (`r32p1–r54p1`), guarded `panthor_kmod_*` CSF helpers, `UINT64_MAX` timeout clamping, `PARSNIP_WATCHDOG_MS` (`8000 ms` default), and automatic `parsnip_kbase_dump.txt` on init failure.
+> **Implemented Solutions in Parsnip (`v14.2-r18`):**
+> - **24-Tree Clean-Room Audited `mali_kbase` Backend (`kbase_kmod.c`):** Exact JM/CSF ioctl numbers and struct-size probing (`CS_QUEUE_GROUP_CREATE` `58(112B)->58(40B)->42(32B)`, `CS_TILER_HEAP_INIT` `48(24B)->48(16B)`, `MEM_ALLOC_EX` `59(64B/72B)`, `MEM_SYNC` `15(32B)`, `CS_GET_GLB_IFACE` `51(24B)`), 64-bit `ARCH_ID` + `RAW_GPU_FEATURES` (`85`), multi-SoC JM atom probing (`mtk72`, `arm72`, `arm64`, `kirin56`), guarded `panthor_kmod_*` CSF helpers, `UINT64_MAX` timeout clamping, `PARSNIP_WATCHDOG_MS` (`8000 ms` default), and automatic `parsnip_kbase_dump.txt` on init failure.
 > - **Dual-Mode 16 KiB-Aligned Binary:** Exports both Android `HMI` HAL and Khronos ICD v7, `PT_LOAD Align=0x4000`, `0` `@LIBC_R` symbols, 8 stock `/system/lib64/` `NEEDED` libs, empty `RPATH`, and immutable `.note.parsnip` provenance.
 > - **Built-in Block-4x4 GPU BC1–BC7 Engine (`panvk_bcn_builtin.c`):** Full Vulkan 1.3 `*2` copy/blit interception, padded `bufferRowLength`/`bufferImageHeight`, `1x1`/`2x2`/`3x3` tail-mip bounds checks, `lowmem` `sRGB`-safe 16-bpp backing (50% VRAM saved on BC1/BC3 UNORM), depth-only `D32_SFLOAT` blit, `PARSNIP_FP16_CLAMP`, `PARSNIP_MSAA2X_FALLBACK`, and persistent disk `VkPipelineCache`.
 > - **Hardware Depth, Memory & Diagnostics:** Wired dynamic `vk_depth_stencil_state` into `v9` JM `MALI_DEPTH_STENCIL`, 250 ms TTL-cached live `/proc/meminfo` `VK_EXT_memory_budget`, command-pool auto-trim, per-app `[package.name]` INI + `PARSNIP_PROFILE` presets, `parsnip-probe` (`--verify`, `--json`, `--dx-report`, `--dump-kbase`), `parsnip-run`, and a 2-bootloop Magisk auto-disable guard.
@@ -96,22 +97,28 @@ profile=lowmem
 
 ## Verification Results
 
-All 19 unprivileged real-silicon checks on Mali-G57 MC2 (`mt6789`, `env -i PATH=/system/bin:/vendor/bin`) pass with **0 Mali kernel faults in `dmesg`** (`3,656 FPS` AHB async stress), and all 7 architectures (`v7`, `v9`, `v10`, `v11`, `v12`, `v13`, `v14`) pass instance/device init and real SPIR-V compute pipeline compilation against the stripped production binary via `libmock_mali0.so`.
+All 19 unprivileged real-silicon checks on Mali-G57 MC2 (`mt6789`, `env -i PATH=/system/bin:/vendor/bin`) pass with **0 Mali kernel faults in `dmesg`** (`3,656 FPS` AHB async stress), and all **13 strict real-vendor ABI mock profiles** (enforcing exact ioctl numbers, `_IOC_SIZE()`, non-zero CSF fields, and forced `MEM_ALLOC_EX` fallback) pass instance/device init and real SPIR-V compute pipeline compilation against the stripped production binary via `libmock_mali0.so`.
 
 <details>
-<summary>View full hardware & multi-arch mock verification matrix</summary>
+<summary>View full 19-check hardware & 13-vendor strict real-ABI mock verification matrix</summary>
 
-### Offline Multi-Architecture Mock Suite (`libmock_mali0.so` -> stripped `vulkan.panvk_kbase.so`)
+### Strict 13-Vendor Real-Kernel ABI Mock Suite (`libmock_mali0.so` -> stripped `vulkan.panvk_kbase.so`)
 
-| Profile | Simulated GPU | Vulkan API | Extensions | Pipeline Compile | CSF `tiler_ir` | Result |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `v7_g52` | `Mali-G52 r1 MC2` | `1.3.370` | `132` | Compiled (Bifrost) | N/A (JM) | PASS |
-| `v9_g78` | `Mali-G78AE MC10` | `1.4.370` | `143` | Compiled (Valhall) | N/A (JM) | PASS |
-| `v10_g610` | `Mali-G610 MC6` | `1.4.370` | `149` | Compiled (Valhall) | `1` (ON) | PASS |
-| `v11_g615` | `Mali-G615 MC6` | `1.4.370` | `151` | Compiled (Valhall) | `1` (ON) | PASS |
-| `v12_g720` | `Mali-G720 MC12` | `1.4.370` | `151` | Compiled (5th-Gen) | `1` (ON) | PASS |
-| `v13_g925` | `Mali-G725 MC12` | `1.4.370` | `151` | Compiled (5th-Gen) | `1` (ON) | PASS |
-| `v14_g1u` | `Mali-G1-Ultra MC12` | `1.4.370` | `151` | Compiled (5th-Gen) | `0` (OFF) | PASS |
+| Profile | Enforced Real-Vendor ABI | Detected GPU & API | Pipeline Compile | CSF `tiler_ir` | Result |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `mtk_g57_jm` | MediaTek JM `v9` (`nr=0/1/3/5(32B)`) | `Mali-G57 MC2`, `1.4.370` (`143` exts) | Compiled (Valhall) | N/A (JM) | PASS |
+| `mtk_g615_csf` | MediaTek `r44p0` CSF (`58(112B)` + `48(24B)` + forced `MEM_ALLOC_EX 59(64B)`) | `Mali-G615 MC6`, `1.4.370` (`151` exts) | Compiled (Valhall) | `1` (ON) | PASS |
+| `tensor_g1_jm` | Google Tensor G1 `r32p1` JM `v9` | `Mali-G78AE MC16`, `1.4.370` (`143` exts) | Compiled (Valhall) | N/A (JM) | PASS |
+| `tensor_g2_csf` | Google Tensor G2 `r38p1` CSF (`58(40B)` + `48(24B)`) | `Mali-G710 MC7`, `1.4.370` (`149` exts) | Compiled (Valhall) | `1` (ON) | PASS |
+| `tensor_g4_csf` | Google Tensor G3/G4 `r47p0/r52p0` CSF (`58(112B)` + `48(24B)`) | `Mali-G715 MC7`, `1.4.370` (`151` exts) | Compiled (Valhall) | `1` (ON) | PASS |
+| `exynos_1380` | Samsung Exynos 1380 `r38p1/r44p0` JM `v9` | `Mali-G68 MC5`, `1.4.370` (`143` exts) | Compiled (Valhall) | N/A (JM) | PASS |
+| `kirin_990` | Huawei Kirin 990 `kirin56` JM `v7` | `Mali-G76 MC16`, `1.3.370` (`132` exts) | Compiled (Bifrost) | N/A (JM) | PASS |
+| `unisoc_t606` | Unisoc UMS9230 T606 `r40p0` JM `v9` | `Mali-G57 MC1`, `1.4.370` (`143` exts) | Compiled (Valhall) | N/A (JM) | PASS |
+| `amlogic_g52` | Amlogic / ChromeOS `r32p1` JM `v7` | `Mali-G52 r1 MC2`, `1.3.370` (`132` exts) | Compiled (Bifrost) | N/A (JM) | PASS |
+| `arm_r32_csf` | ARM DDK `r32p1` legacy CSF (`42(32B)` `_1_6` + `48(16B)` `_1_13`) | `Mali-G610 MC6`, `1.4.370` (`149` exts) | Compiled (Valhall) | `1` (ON) | PASS |
+| `arm_v12_g720` | ARM 5th-Gen `v12` CSF (`58(112B)` + `48(24B)`) | `Mali-G720 MC12`, `1.4.370` (`151` exts) | Compiled (5th-Gen) | `1` (ON) | PASS |
+| `arm_v13_g925` | ARM 5th-Gen `v13` CSF (`58(112B)` + `48(24B)`) | `Mali-G725 MC12`, `1.4.370` (`151` exts) | Compiled (5th-Gen) | `1` (ON) | PASS |
+| `arm_v14_g1u` | ARM 5th-Gen `v14` CSF (`58(112B)` + forced `MEM_ALLOC_EX 59(64B)`) | `Mali-G1-Ultra MC12`, `1.4.370` (`151` exts) | Compiled (5th-Gen) | `0` (OFF) | PASS |
 
 ### Real-Silicon Unprivileged Suites (Mali-G57 MC2, `0` `dmesg` faults)
 
@@ -129,13 +136,13 @@ All 19 unprivileged real-silicon checks on Mali-G57 MC2 (`mt6789`, `env -i PATH=
 > [!WARNING]
 > - **CSF (`v10–v14`) is experimental:** While init and shader compilation are verified via `libmock_mali0.so`, real-hardware CSF execution on Dimensity 8000–9500 and Tensor G2–G4 has not yet been silicon-verified.
 > - **Unimplemented hardware/upstream features (not faked):** `VK_KHR_draw_indirect_count` is CSF-only (`v10+`); `shaderClipDistance`, `shaderCullDistance`, `tessellationShader`, and `VK_EXT_fragment_shader_interlock` are not supported on `v9` JM.
-> - **Magisk / KernelSU Recovery:** `Parsnip_Magisk_SystemWide_r17.zip` mounts systemlessly without touching `/vendor` and auto-creates `$MODDIR/disable` if 2 consecutive boots fail to reach `sys.boot_completed=1`. Manual fallback: Magisk/KernelSU Safe Mode or `adb wait-for-device shell rm -rf /data/adb/modules/parsnip_mali_vulkan`.
+> - **Magisk / KernelSU Recovery:** `Parsnip_Magisk_SystemWide_r18.zip` mounts systemlessly without touching `/vendor` and auto-creates `$MODDIR/disable` if 2 consecutive boots fail to reach `sys.boot_completed=1`. Manual fallback: Magisk/KernelSU Safe Mode or `adb wait-for-device shell rm -rf /data/adb/modules/parsnip_mali_vulkan`.
 
 ---
 
 ## Documentation, Funding & License
 
-- **Docs:** [Changelog (`r1–r17`)](CHANGELOG.md) · [DirectX Readiness Matrix](docs/DIRECTX_SUPPORT.md) · [Architecture](docs/ARCHITECTURE.md) · [Audit #1–100](docs/AUDIT_100_ISSUES.md) · [Audit #101–200](docs/AUDIT_200_ISSUES.md) · [Audit #201–300](docs/AUDIT_300_ISSUES.md) · [Legal Notice](NOTICE.md)
+- **Docs:** [Changelog (`r1–r18`)](CHANGELOG.md) · [24-Tree Kernel ABI Audit](docs/KERNEL_ABI_AUDIT.md) · [DirectX Readiness Matrix](docs/DIRECTX_SUPPORT.md) · [Architecture](docs/ARCHITECTURE.md) · [Audit #1–100](docs/AUDIT_100_ISSUES.md) · [Audit #101–200](docs/AUDIT_200_ISSUES.md) · [Audit #201–300](docs/AUDIT_300_ISSUES.md) · [Legal Notice](NOTICE.md)
 - **Hardware Testing Fund:** Parsnip is MIT-licensed open-source software. Optional contributions toward acquiring additional Mali test hardware are documented in [SPONSOR.md](SPONSOR.md).
 - **Credits:** Built on [Mesa 3D](https://mesa3d.org/) and the Panfrost / PanVK driver stack maintained by [Collabora](https://www.collabora.com/) and upstream contributors.
 

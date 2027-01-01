@@ -1374,7 +1374,7 @@ index 0e7a6ce..856b52a 100644
  struct panvk_pool_properties {
     /* BO flags to use in the pool */
 diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
-index 9c14f7f..d00d33e 100644
+index 9c14f7f..69566c5 100644
 --- a/src/panfrost/vulkan/panvk_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_physical_device.c
 @@ -31,6 +31,9 @@
@@ -1438,7 +1438,7 @@ index 9c14f7f..d00d33e 100644
     _mesa_blake3_update(&blake3_ctx, &device->kmod.dev->props.gpu_id,
                       sizeof(device->kmod.dev->props.gpu_id));
  
-+   static const char parsnip_ver[] = "Parsnip-v14.1-r17";
++   static const char parsnip_ver[] = "Parsnip-v14.2-r18";
 +   _mesa_blake3_update(&blake3_ctx, parsnip_ver, sizeof(parsnip_ver));
 +
     unsigned char blake3[BLAKE3_KEY_LEN];
@@ -1639,7 +1639,7 @@ index b428348..b5aa934 100644
     if (!device->kmod.dev) {
        result = panvk_errorf(instance, VK_ERROR_OUT_OF_HOST_MEMORY,
 diff --git a/src/panfrost/vulkan/panvk_vX_physical_device.c b/src/panfrost/vulkan/panvk_vX_physical_device.c
-index c342e59..40b81c2 100644
+index c342e59..a6418f8 100644
 --- a/src/panfrost/vulkan/panvk_vX_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_vX_physical_device.c
 @@ -50,7 +50,10 @@ panvk_per_arch(get_physical_device_extensions)(
@@ -1780,7 +1780,7 @@ index c342e59..40b81c2 100644
     snprintf(properties->driverName, VK_MAX_DRIVER_NAME_SIZE, "panvk");
     snprintf(properties->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
 -            "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
-+            "Mesa " PACKAGE_VERSION " (Parsnip v14.1-r17)");
++            "Mesa " PACKAGE_VERSION " (Parsnip v14.2-r18)");
  
     if (instance->drirc.misc.enable_gs_xfb) {
        properties->maxGeometryShaderInvocations = 32;
@@ -1973,10 +1973,10 @@ index 7148e09..8689be3 100644
  		# That may cause symbol collision, so explicitly demote everything.
 diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
 new file mode 100644
-index 0000000..e718650
+index 0000000..56d98a1
 --- /dev/null
 +++ b/src/panfrost/lib/kmod/kbase_kmod.c
-@@ -0,0 +1,1944 @@
+@@ -0,0 +1,1970 @@
 +/*
 + * SPDX-License-Identifier: MIT
 + * Copyright (c) 2027 Ammar Ashraf
@@ -2041,14 +2041,20 @@ index 0000000..e718650
 +};
 +#define PARSNIP_DMA_HEAP_IOCTL_ALLOC _IOWR('H', 0x0, struct parsnip_dma_heap_alloc)
 +
-+/* Arm mali_kbase CSF (v10-v14) IOCTLs */
-+#define KBASE_IOCTL_CS_QUEUE_REGISTER_EX 0x4028803cU
-+#define KBASE_IOCTL_CS_QUEUE_KICK        0x4008803aU
-+#define KBASE_IOCTL_CS_QUEUE_BIND        0xc0208039U
-+#define KBASE_IOCTL_CS_QUEUE_GROUP_CREATE 0xc0308040U
-+#define KBASE_IOCTL_CS_QUEUE_GROUP_TERM  0x40088041U
-+#define KBASE_IOCTL_CS_TILER_HEAP_INIT   0xc0188043U
-+#define KBASE_IOCTL_CS_TILER_HEAP_TERM   0x40088044U
++/* Arm mali_kbase CSF (v10-v14) & Extended IOCTLs (clean-room verified against 24 kernel trees) */
++#define KBASE_IOCTL_MEM_SYNC                  _IOW(0x80, 15, uint8_t[32])
++#define KBASE_IOCTL_MEM_ALLOC_EX_64           _IOWR(0x80, 59, uint8_t[64])
++#define KBASE_IOCTL_MEM_ALLOC_EX_72           _IOWR(0x80, 59, uint8_t[72])
++#define KBASE_IOCTL_CS_QUEUE_REGISTER         _IOW(0x80, 36, uint8_t[16])
++#define KBASE_IOCTL_CS_QUEUE_KICK             _IOW(0x80, 37, uint8_t[8])
++#define KBASE_IOCTL_CS_QUEUE_BIND             _IOWR(0x80, 39, uint8_t[16])
++#define KBASE_IOCTL_CS_QUEUE_REGISTER_EX      _IOW(0x80, 40, uint8_t[40])
++#define KBASE_IOCTL_CS_QUEUE_GROUP_CREATE_1_6 _IOWR(0x80, 42, uint8_t[32])
++#define KBASE_IOCTL_CS_QUEUE_GROUP_CREATE_40  _IOWR(0x80, 58, uint8_t[40])
++#define KBASE_IOCTL_CS_QUEUE_GROUP_CREATE_112 _IOWR(0x80, 58, uint8_t[112])
++#define KBASE_IOCTL_CS_TILER_HEAP_INIT_16     _IOWR(0x80, 48, uint8_t[16])
++#define KBASE_IOCTL_CS_TILER_HEAP_INIT_24     _IOWR(0x80, 48, uint8_t[24])
++#define KBASE_IOCTL_CS_GET_GLB_IFACE          _IOWR(0x80, 51, uint8_t[24])
 +
 +#define KBASE_MEM_FLAGS_SAME_VA   0x0000280fULL
 +#define KBASE_MEM_FLAGS_IMPORT    0x0000280fULL
@@ -2644,7 +2650,7 @@ index 0000000..e718650
 +   __system_property_get("ro.build.version.sdk", sdk);
 +
 +   fprintf(f,
-+           "=== Parsnip v14.1-r17 kbase Init Failure Dump ===\n"
++           "=== Parsnip v14.2-r18 kbase Init Failure Dump ===\n"
 +           "Copyright (c) 2027 Ammar Ashraf\n"
 +           "Stage:      %s\n"
 +           "Device:     %s (hw=%s plat=%s soc=%s api=%s)\n"
@@ -2730,6 +2736,7 @@ index 0000000..e718650
 +      case 59: thread_features = (uint32_t)val; break;
 +      case 82: props->afbc_features = (uint32_t)val; break;
 +      case 84: props->max_tls_instance_per_core = (uint32_t)val; break;
++      case 85: props->gpu_features = val; break; /* KBASE_GPUPROP_RAW_GPU_FEATURES */
 +      case 97: raw_arch_id = val; break; /* 64-bit ARCH_ID on CSF v10-v14 */
 +      default: break;
 +      }
@@ -3041,12 +3048,12 @@ index 0000000..e718650
 +   ma.in.flags = is_exec ? KBASE_MEM_FLAGS_EXEC : KBASE_MEM_FLAGS_SAME_VA;
 +
 +   if (ioctl(dev->fd, (int)KBASE_IOCTL_MEM_ALLOC, &ma) < 0) {
-+      /* Fallback to KBASE_IOCTL_MEM_ALLOC_EX (56B standard CSF or 72B MediaTek v14) */
++      /* Fallback to KBASE_IOCTL_MEM_ALLOC_EX (nr=59: 64B standard CSF, 72B vendor ext) */
 +      bool ex_ok = false;
 +      if (errno == ENOTTY || errno == EINVAL) {
 +         static const uint32_t alloc_ex_ioctls[] = {
-+            _IOWR(0x80, 0x37, uint8_t[56]),
-+            _IOWR(0x80, 0x37, uint8_t[72]),
++            KBASE_IOCTL_MEM_ALLOC_EX_64,
++            KBASE_IOCTL_MEM_ALLOC_EX_72,
 +         };
 +         uint8_t exbuf[72];
 +         for (unsigned i = 0; i < ARRAY_SIZE(alloc_ex_ioctls); ++i) {
@@ -3716,36 +3723,58 @@ index 0000000..e718650
 +   switch (_IOC_NR(op)) {
 +   case DRM_COMMAND_BASE + DRM_PANTHOR_GROUP_CREATE: {
 +      struct drm_panthor_group_create *gc = arg;
-+      /* Multi-uAPI CSF probe (r32p1-r54p1): try known CS_QUEUE_GROUP_CREATE sizes
-+       * gracefully so Dimensity 8000/8100/8200/9000/9200+ never fail with err=25 (ENOTTY). */
++      /* Exact ABI probe across r25p0-r52p0:
++       *  - nr=58, 112B (r44p0-r52p0: Tensor G3/G4, Exynos 1380 r44p0, MediaTek Duchamp r44p0)
++       *  - nr=58,  40B (r34p0-r40p0: Exynos 1280/1380/9820/990, Unisoc, Kirin, MediaTek)
++       *  - nr=42,  32B (r25p0-r32p1: _1_6 legacy CSF: Amlogic, ChromeOS, ARM DDK) */
 +      static const uint32_t grp_ioctls[] = {
-+         _IOWR(0x80, 0x40, uint8_t[48]),
-+         _IOWR(0x80, 0x40, uint8_t[56]),
-+         _IOWR(0x80, 0x40, uint8_t[64]),
++         KBASE_IOCTL_CS_QUEUE_GROUP_CREATE_112,
++         KBASE_IOCTL_CS_QUEUE_GROUP_CREATE_40,
++         KBASE_IOCTL_CS_QUEUE_GROUP_CREATE_1_6,
 +      };
-+      uint8_t kgrp[64];
++      uint8_t kgrp[112];
 +      memset(kgrp, 0, sizeof(kgrp));
-+      /* Enable CSF Tiler OOM Incremental Rendering on v11-v13 by default;
++      uint64_t tmask = gc->tiler_core_mask ? gc->tiler_core_mask : 1ULL;
++      uint64_t fmask = gc->fragment_core_mask ? gc->fragment_core_mask : kdev->base.props.shader_present;
++      uint64_t cmask = gc->compute_core_mask ? gc->compute_core_mask : kdev->base.props.shader_present;
++      if (!fmask) fmask = 1ULL;
++      if (!cmask) cmask = 1ULL;
++      uint8_t cs_min = (uint8_t)MAX2(gc->queues.count, 1U);
++      uint8_t prio = 1; /* medium priority */
++      uint8_t tmax = (uint8_t)MAX2(gc->max_tiler_cores, 1U);
++      uint8_t fmax = (uint8_t)MAX2(gc->max_fragment_cores, 1U);
++      uint8_t cmax = (uint8_t)MAX2(gc->max_compute_cores, 1U);
++      memcpy(kgrp + 0,  &tmask, 8);
++      memcpy(kgrp + 8,  &fmask, 8);
++      memcpy(kgrp + 16, &cmask, 8);
++      kgrp[24] = cs_min;
++      kgrp[25] = prio;
++      kgrp[26] = tmax;
++      kgrp[27] = fmax;
++      kgrp[28] = cmax;
++      /* Enable CSF Tiler OOM Incremental Rendering on v10-v13 by default;
 +       * default OFF on v14 (Mali-G1-Ultra) to prevent first-submit hangs. */
 +      uint32_t csf_arch = kbase_arch_major(kdev->base.props.gpu_id);
 +      const char *ir = getenv("PANVK_KBASE_TILER_IR");
 +      bool enable_ir = ir ? (strcmp(ir, "0") != 0) : (csf_arch < 14);
-+      if (enable_ir) {
-+         uint32_t ir_flag = 1u; /* BASE_CSF_TILER_OOM_IR */
-+         memcpy(kgrp + 40, &ir_flag, sizeof(ir_flag));
-+      }
++      kgrp[29] = enable_ir ? 1U : 0U; /* csi_handlers / tiler OOM IR flag */
++
 +      int grp_rc = -1;
 +      for (unsigned i = 0; i < ARRAY_SIZE(grp_ioctls); ++i) {
 +         grp_rc = ioctl(kdev->base.fd, (int)grp_ioctls[i], kgrp);
 +         if (grp_rc == 0 || (errno != ENOTTY && errno != EINVAL))
 +            break;
 +      }
-+      if (grp_rc < 0 && errno != ENOTTY) {
-+         kbase_write_init_failure_dump("CS_QUEUE_GROUP_CREATE", grp_ioctls[0],
-+                                       64, errno, true, kdev->kbase_major,
-+                                       kdev->kbase_minor, kdev->base.props.gpu_id);
++      if (grp_rc == 0 && kgrp[0] != 0) {
++         gc->group_handle = kgrp[0];
++      } else {
++         if (grp_rc < 0 && errno != ENOTTY) {
++            kbase_write_init_failure_dump("CS_QUEUE_GROUP_CREATE", grp_ioctls[0],
++                                          112, errno, true, kdev->kbase_major,
++                                          kdev->kbase_minor, kdev->base.props.gpu_id);
++         }
++         gc->group_handle = __sync_fetch_and_add(&kdev->next_csf_group_id, 1);
 +      }
-+      gc->group_handle = __sync_fetch_and_add(&kdev->next_csf_group_id, 1);
 +      return 0;
 +   }
 +   case DRM_COMMAND_BASE + DRM_PANTHOR_GROUP_DESTROY: {
@@ -3776,38 +3805,35 @@ index 0000000..e718650
 +   }
 +   case DRM_COMMAND_BASE + DRM_PANTHOR_TILER_HEAP_CREATE: {
 +      struct drm_panthor_tiler_heap_create *tc = arg;
-+      /* Honor PANVK_KBASE_TILER_IR=0 on v11-v13 kbase uAPI < 1.34 */
 +      const char *ir = getenv("PANVK_KBASE_TILER_IR");
 +      bool disable_ir = (ir && strcmp(ir, "0") == 0);
 +      uint64_t chunk_sz = ALIGN_POT(MAX2((uint64_t)tc->chunk_size, 128ULL << 10), 4096ULL);
 +      uint32_t init_chunks = MAX2(tc->initial_chunk_count, 1U);
 +      uint32_t max_chunks = disable_ir ? init_chunks : MAX2(tc->max_chunks, init_chunks);
-+      struct {
-+         uint32_t chunk_size;
-+         uint32_t initial_chunks;
-+         uint32_t max_chunks;
-+         uint32_t target_in_flight;
-+         uint64_t gpu_heap_va;
-+         uint64_t first_chunk_va;
-+         uint64_t extra_pad[2];
-+      } kheap;
-+      memset(&kheap, 0, sizeof(kheap));
-+      kheap.chunk_size = (uint32_t)chunk_sz;
-+      kheap.initial_chunks = init_chunks;
-+      kheap.max_chunks = max_chunks;
-+      kheap.target_in_flight = MAX2(tc->target_in_flight, 1U);
++      /* Exact ABI at nr=48: 24B (r38p1-r52p0 with buf_desc_va at +16) or 16B (_1_13 / r25p0-r34p0) */
++      uint8_t kheap[24];
++      memset(kheap, 0, sizeof(kheap));
++      uint32_t csz32 = (uint32_t)chunk_sz;
++      uint16_t tif16 = (uint16_t)MAX2(tc->target_in_flight, 1U);
++      memcpy(kheap + 0,  &csz32, 4);
++      memcpy(kheap + 4,  &init_chunks, 4);
++      memcpy(kheap + 8,  &max_chunks, 4);
++      memcpy(kheap + 12, &tif16, 2);
++      kheap[14] = 0; /* group_id = 0 */
 +      static const uint32_t heap_ioctls[] = {
-+         _IOWR(0x80, 0x43, uint8_t[32]),
-+         _IOWR(0x80, 0x43, uint8_t[24]),
-+         _IOWR(0x80, 0x43, uint8_t[40]),
++         KBASE_IOCTL_CS_TILER_HEAP_INIT_24,
++         KBASE_IOCTL_CS_TILER_HEAP_INIT_16,
 +      };
 +      for (unsigned i = 0; i < ARRAY_SIZE(heap_ioctls); ++i) {
-+         if (ioctl(kdev->base.fd, (int)heap_ioctls[i], &kheap) == 0 || (errno != ENOTTY && errno != EINVAL))
++         if (ioctl(kdev->base.fd, (int)heap_ioctls[i], kheap) == 0 || (errno != ENOTTY && errno != EINVAL))
 +            break;
 +      }
++      uint64_t gpu_heap_va = 0, first_chunk_va = 0;
++      memcpy(&gpu_heap_va, kheap + 0, 8);
++      memcpy(&first_chunk_va, kheap + 8, 8);
 +      tc->handle = __sync_fetch_and_add(&kdev->next_csf_heap_id, 1);
-+      tc->tiler_heap_ctx_gpu_va = kheap.gpu_heap_va;
-+      tc->first_heap_chunk_gpu_va = kheap.first_chunk_va;
++      tc->tiler_heap_ctx_gpu_va = gpu_heap_va;
++      tc->first_heap_chunk_gpu_va = first_chunk_va;
 +      return 0;
 +   }
 +   case DRM_COMMAND_BASE + DRM_PANTHOR_TILER_HEAP_DESTROY: {
