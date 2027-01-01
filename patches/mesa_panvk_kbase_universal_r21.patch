@@ -1393,7 +1393,7 @@ index 0e7a6ce..856b52a 100644
  struct panvk_pool_properties {
     /* BO flags to use in the pool */
 diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
-index 9c14f7f..2788d69 100644
+index 9c14f7f..f51e169 100644
 --- a/src/panfrost/vulkan/panvk_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_physical_device.c
 @@ -31,6 +31,9 @@
@@ -1457,13 +1457,13 @@ index 9c14f7f..2788d69 100644
     _mesa_blake3_update(&blake3_ctx, &device->kmod.dev->props.gpu_id,
                       sizeof(device->kmod.dev->props.gpu_id));
  
-+   static const char parsnip_ver[] = "Parsnip-v15.0-r20";
++   static const char parsnip_ver[] = "Parsnip-v15.0.1-r21";
 +   _mesa_blake3_update(&blake3_ctx, parsnip_ver, sizeof(parsnip_ver));
 +
     unsigned char blake3[BLAKE3_KEY_LEN];
     _mesa_blake3_final(&blake3_ctx, blake3);
  
-@@ -158,13 +169,84 @@ init_shader_caches(struct panvk_physical_device *device,
+@@ -158,13 +169,88 @@ init_shader_caches(struct panvk_physical_device *device,
  #ifdef ENABLE_SHADER_CACHE
     const uint64_t gpu_id = device->kmod.dev->props.gpu_id;
  
@@ -1495,7 +1495,9 @@ index 9c14f7f..2788d69 100644
 +         size_t n = fread(raw, 1, sizeof(raw) - 1, cf);
 +         raw[n] = '\0';
 +         fclose(cf);
-+         const char *base = strrchr(raw, '/');
++         const char *slash = strrchr(raw, '/');
++         const char *bslash = strrchr(raw, '\\');
++         const char *base = (slash && bslash) ? (slash > bslash ? slash : bslash) : (slash ? slash : bslash);
 +         const char *src = (base && base[1]) ? (base + 1) : raw;
 +         size_t j = 0;
 +         for (size_t i = 0; src[i] && j < sizeof(app_name) - 1; ++i) {
@@ -1508,7 +1510,9 @@ index 9c14f7f..2788d69 100644
 +      }
 +
 +      char app_cache[192] = {0};
-+      if (strchr(app_name, '.')) {
++      size_t alen = strlen(app_name);
++      bool is_win_exe = (alen >= 4 && strcasecmp(app_name + alen - 4, ".exe") == 0);
++      if (strchr(app_name, '.') && !is_win_exe) {
 +         snprintf(app_cache, sizeof(app_cache), "/data/user/0/%s/cache", app_name);
 +      }
 +
@@ -1549,7 +1553,7 @@ index 9c14f7f..2788d69 100644
  
     const uint64_t driver_flags = pan_get_compiler_flags(pan_arch(gpu_id));
     device->vk.disk_cache = disk_cache_create(renderer, timestamp, driver_flags);
-@@ -226,10 +308,34 @@ get_device_heaps(struct panvk_physical_device *device,
+@@ -226,10 +312,34 @@ get_device_heaps(struct panvk_physical_device *device,
     int host_coherent_not_cached_idx = -1;
     int host_cached_not_coherent_idx = -1;
  
@@ -1585,7 +1589,7 @@ index 9c14f7f..2788d69 100644
     device->memory.heap_count = 1;
     device->memory.heaps[0] = (VkMemoryHeap){
        .size = heap_size,
-@@ -405,20 +511,12 @@ panvk_physical_device_init(struct panvk_physical_device *device,
+@@ -405,20 +515,12 @@ panvk_physical_device_init(struct panvk_physical_device *device,
     switch (arch) {
     case 6:
     case 7:
@@ -1609,7 +1613,7 @@ index 9c14f7f..2788d69 100644
        break;
  
     default:
-@@ -750,9 +848,56 @@ panvk_GetPhysicalDeviceMemoryProperties2(
+@@ -750,9 +852,56 @@ panvk_GetPhysicalDeviceMemoryProperties2(
            */
           p->heapUsage[0] = used;
  
@@ -1717,7 +1721,7 @@ index b428348..b5aa934 100644
     if (!device->kmod.dev) {
        result = panvk_errorf(instance, VK_ERROR_OUT_OF_HOST_MEMORY,
 diff --git a/src/panfrost/vulkan/panvk_vX_physical_device.c b/src/panfrost/vulkan/panvk_vX_physical_device.c
-index c342e59..44ad38c 100644
+index c342e59..3c4098d 100644
 --- a/src/panfrost/vulkan/panvk_vX_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_vX_physical_device.c
 @@ -50,7 +50,10 @@ panvk_per_arch(get_physical_device_extensions)(
@@ -1858,7 +1862,7 @@ index c342e59..44ad38c 100644
     snprintf(properties->driverName, VK_MAX_DRIVER_NAME_SIZE, "panvk");
     snprintf(properties->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
 -            "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
-+            "Mesa " PACKAGE_VERSION " (Parsnip v15.0-r20)");
++            "Mesa " PACKAGE_VERSION " (Parsnip v15.0.1-r21)");
  
     if (instance->drirc.misc.enable_gs_xfb) {
        properties->maxGeometryShaderInvocations = 32;

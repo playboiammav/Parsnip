@@ -253,6 +253,8 @@ typedef struct {
     PFN_vkCmdCopyImageToBuffer2KHR cmd_copy_img_to_buf2_khr;
     PFN_vkDeviceWaitIdle device_wait_idle;
     PFN_vkCreateSwapchainKHR create_swapchain;
+    PFN_vkAllocateCommandBuffers alloc_cmd_bufs;
+    PFN_vkFreeCommandBuffers free_cmd_bufs;
     PFN_vkCreatePipelineCache create_pipeline_cache;
     PFN_vkDestroyPipelineCache destroy_pipeline_cache;
     PFN_vkGetPipelineCacheData get_pipeline_cache_data;
@@ -315,15 +317,38 @@ static InstanceData g_instances[MAX_INSTANCES];
 static DeviceData g_devices[MAX_DEVICES];
 static TrackedBCnImage g_bcn_images[MAX_BCN_IMAGES];
 
-static inline void* get_key(const void* handle) { return *(void* const*)handle; }
+#define MAX_TRACKED_CMDS 4096
+typedef struct {
+    VkCommandBuffer cmd;
+    void* dev_key;
+} TrackedCmdBuf;
+
+static TrackedCmdBuf g_cmd_map[MAX_TRACKED_CMDS];
+static volatile const char *g_crash_stage = "init";
+static char g_crash_gpu_info[128] = "uninitialized";
+
+static void parsnip_update_gpu_info(const VkPhysicalDeviceProperties *p) {
+    if (!p || !p->deviceName[0]) return;
+    snprintf(g_crash_gpu_info, sizeof(g_crash_gpu_info), "%s (0x%04x:0x%04x API %u.%u.%u)",
+             p->deviceName, p->vendorID, p->deviceID,
+             VK_API_VERSION_MAJOR(p->apiVersion),
+             VK_API_VERSION_MINOR(p->apiVersion),
+             VK_API_VERSION_PATCH(p->apiVersion));
+}
 
 static bool get_inst(const void* h, InstanceData* out) {
     if (!h) return false;
-    void* k = get_key(h);
     bool found = false;
+    int first_active = -1;
     pthread_mutex_lock(&g_mutex);
     for (int i = 0; i < MAX_INSTANCES; ++i) {
-        if (g_instances[i].key == k) { *out = g_instances[i]; found = true; break; }
+        if (!g_instances[i].key) continue;
+        if (first_active < 0) first_active = i;
+        if (g_instances[i].key == h) { *out = g_instances[i]; found = true; break; }
+    }
+    if (!found && first_active >= 0) {
+        *out = g_instances[first_active];
+        found = true;
     }
     pthread_mutex_unlock(&g_mutex);
     return found;
@@ -342,21 +367,58 @@ static void store_inst(const InstanceData* d) {
 
 static void remove_inst(const void* h) {
     if (!h) return;
-    void* k = get_key(h);
     pthread_mutex_lock(&g_mutex);
     for (int i = 0; i < MAX_INSTANCES; ++i) {
-        if (g_instances[i].key == k) { memset(&g_instances[i], 0, sizeof(g_instances[i])); break; }
+        if (g_instances[i].key == h) { memset(&g_instances[i], 0, sizeof(g_instances[i])); break; }
+    }
+    pthread_mutex_unlock(&g_mutex);
+}
+
+static void track_cmd_buf(VkCommandBuffer cmd, void* dk) {
+    if (!cmd || !dk) return;
+    pthread_mutex_lock(&g_mutex);
+    int free_slot = -1;
+    for (int i = 0; i < MAX_TRACKED_CMDS; ++i) {
+        if (g_cmd_map[i].cmd == cmd) { g_cmd_map[i].dev_key = dk; pthread_mutex_unlock(&g_mutex); return; }
+        if (free_slot < 0 && !g_cmd_map[i].cmd) free_slot = i;
+    }
+    if (free_slot >= 0) { g_cmd_map[free_slot].cmd = cmd; g_cmd_map[free_slot].dev_key = dk; }
+    pthread_mutex_unlock(&g_mutex);
+}
+
+static void untrack_cmd_buf(VkCommandBuffer cmd) {
+    if (!cmd) return;
+    pthread_mutex_lock(&g_mutex);
+    for (int i = 0; i < MAX_TRACKED_CMDS; ++i) {
+        if (g_cmd_map[i].cmd == cmd) { g_cmd_map[i].cmd = VK_NULL_HANDLE; g_cmd_map[i].dev_key = NULL; break; }
     }
     pthread_mutex_unlock(&g_mutex);
 }
 
 static bool get_dev(const void* h, DeviceData* out) {
     if (!h) return false;
-    void* k = get_key(h);
     bool found = false;
+    int first_active = -1;
     pthread_mutex_lock(&g_mutex);
     for (int i = 0; i < MAX_DEVICES; ++i) {
-        if (g_devices[i].key == k) { *out = g_devices[i]; found = true; break; }
+        if (!g_devices[i].key) continue;
+        if (first_active < 0) first_active = i;
+        if (g_devices[i].key == h) { *out = g_devices[i]; found = true; break; }
+    }
+    if (!found) {
+        void* dk = NULL;
+        for (int i = 0; i < MAX_TRACKED_CMDS; ++i) {
+            if (g_cmd_map[i].cmd == (VkCommandBuffer)h) { dk = g_cmd_map[i].dev_key; break; }
+        }
+        if (dk) {
+            for (int i = 0; i < MAX_DEVICES; ++i) {
+                if (g_devices[i].key == dk) { *out = g_devices[i]; found = true; break; }
+            }
+        }
+    }
+    if (!found && first_active >= 0) {
+        *out = g_devices[first_active];
+        found = true;
     }
     pthread_mutex_unlock(&g_mutex);
     return found;
@@ -381,7 +443,7 @@ static void store_dev(const DeviceData* d) {
 }
 
 static void track_image(VkDevice device, VkImage image, VkFormat orig_fmt, const BCnFormatInfo* info) {
-    void* dk = get_key(device);
+    void* dk = (void*)device;
     pthread_mutex_lock(&g_mutex);
     for (int i = 0; i < MAX_BCN_IMAGES; ++i) {
         if (!g_bcn_images[i].in_use) {
@@ -570,13 +632,17 @@ static bool ensure_pipeline(void* dk, BCnFamily fam, DeviceData* out_dev) {
 /* ==================== Wrapped Device Functions ==================== */
 
 static VKAPI_ATTR void VKAPI_CALL bcn_DestroyDevice(VkDevice device, const VkAllocationCallbacks* pAllocator) {
-    void* key = device ? get_key(device) : NULL;
+    g_crash_stage = "DestroyDevice";
+    void* key = (void*)device;
     DeviceData dev; bool found = false;
     VkImageView orphans[MAX_CACHED_VIEWS * 4]; uint32_t ocount = 0;
 
     pthread_mutex_lock(&g_mutex);
     for (int i = 0; i < MAX_DEVICES; ++i) {
         if (g_devices[i].key == key) { dev = g_devices[i]; memset(&g_devices[i], 0, sizeof(g_devices[i])); found = true; break; }
+    }
+    for (int i = 0; i < MAX_TRACKED_CMDS; ++i) {
+        if (g_cmd_map[i].dev_key == key) { g_cmd_map[i].cmd = VK_NULL_HANDLE; g_cmd_map[i].dev_key = NULL; }
     }
     for (int i = 0; i < MAX_BCN_IMAGES; ++i) {
         if (g_bcn_images[i].in_use && g_bcn_images[i].dev_key == key) {
@@ -1301,12 +1367,37 @@ static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateSwapchainKHR(
     return r;
 }
 
+static VKAPI_ATTR VkResult VKAPI_CALL bcn_AllocateCommandBuffers(
+    VkDevice device, const VkCommandBufferAllocateInfo* pAllocateInfo, VkCommandBuffer* pCommandBuffers) {
+    DeviceData dev;
+    if (!get_dev(device, &dev) || !dev.alloc_cmd_bufs) return VK_ERROR_INITIALIZATION_FAILED;
+    VkResult r = dev.alloc_cmd_bufs(device, pAllocateInfo, pCommandBuffers);
+    if (r == VK_SUCCESS && pAllocateInfo && pCommandBuffers) {
+        for (uint32_t i = 0; i < pAllocateInfo->commandBufferCount; ++i)
+            track_cmd_buf(pCommandBuffers[i], dev.key);
+    }
+    return r;
+}
+
+static VKAPI_ATTR void VKAPI_CALL bcn_FreeCommandBuffers(
+    VkDevice device, VkCommandPool commandPool, uint32_t commandBufferCount, const VkCommandBuffer* pCommandBuffers) {
+    DeviceData dev;
+    if (pCommandBuffers) {
+        for (uint32_t i = 0; i < commandBufferCount; ++i)
+            untrack_cmd_buf(pCommandBuffers[i]);
+    }
+    if (get_dev(device, &dev) && dev.free_cmd_bufs)
+        dev.free_cmd_bufs(device, commandPool, commandBufferCount, pCommandBuffers);
+}
+
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL bcn_GetDeviceProcAddr(VkDevice device, const char* pName) {
     if (!pName) return NULL;
     if (strcmp(pName, "vkGetDeviceProcAddr") == 0) return (PFN_vkVoidFunction)bcn_GetDeviceProcAddr;
     if (strcmp(pName, "vkDestroyDevice") == 0) return (PFN_vkVoidFunction)bcn_DestroyDevice;
     if (strcmp(pName, "vkDeviceWaitIdle") == 0) return (PFN_vkVoidFunction)bcn_DeviceWaitIdle;
     if (strcmp(pName, "vkCreateSwapchainKHR") == 0) return (PFN_vkVoidFunction)bcn_CreateSwapchainKHR;
+    if (strcmp(pName, "vkAllocateCommandBuffers") == 0) return (PFN_vkVoidFunction)bcn_AllocateCommandBuffers;
+    if (strcmp(pName, "vkFreeCommandBuffers") == 0) return (PFN_vkVoidFunction)bcn_FreeCommandBuffers;
     if (strcmp(pName, "vkCreateBuffer") == 0) return (PFN_vkVoidFunction)bcn_CreateBuffer;
     if (strcmp(pName, "vkCreateImage") == 0) return (PFN_vkVoidFunction)bcn_CreateImage;
     if (strcmp(pName, "vkDestroyImage") == 0) return (PFN_vkVoidFunction)bcn_DestroyImage;
@@ -1393,6 +1484,7 @@ static void patch_fmt_props(VkFormat fmt, VkFormatProperties* fp) {
 
 static VKAPI_ATTR VkResult VKAPI_CALL bcn_EnumerateDeviceExtensionProperties(
     VkPhysicalDevice phys, const char* pLayerName, uint32_t* pCount, VkExtensionProperties* pProps) {
+    g_crash_stage = "EnumerateDeviceExtensionProperties";
     InstanceData inst;
     if (!get_inst(phys, &inst) || !inst.enum_dev_exts) return VK_ERROR_INITIALIZATION_FAILED;
     if (pLayerName != NULL) return inst.enum_dev_exts(phys, pLayerName, pCount, pProps);
@@ -1439,15 +1531,19 @@ static VKAPI_ATTR void VKAPI_CALL bcn_GetPhysicalDeviceFeatures2(VkPhysicalDevic
 }
 
 static VKAPI_ATTR void VKAPI_CALL bcn_GetPhysicalDeviceProperties(VkPhysicalDevice phys, VkPhysicalDeviceProperties* p) {
+    g_crash_stage = "GetPhysicalDeviceProperties";
     InstanceData inst;
     if (get_inst(phys, &inst) && inst.get_phys_props) inst.get_phys_props(phys, p);
     apply_parsnip_spoof(p);
+    parsnip_update_gpu_info(p);
 }
 
 static VKAPI_ATTR void VKAPI_CALL bcn_GetPhysicalDeviceProperties2(VkPhysicalDevice phys, VkPhysicalDeviceProperties2* p) {
+    g_crash_stage = "GetPhysicalDeviceProperties2";
     InstanceData inst;
     if (get_inst(phys, &inst) && inst.get_phys_props2) inst.get_phys_props2(phys, p);
     patch_p2(p);
+    if (p) parsnip_update_gpu_info(&p->properties);
 }
 
 static VKAPI_ATTR void VKAPI_CALL bcn_GetPhysicalDeviceFormatProperties(VkPhysicalDevice phys, VkFormat fmt, VkFormatProperties* fp) {
@@ -1466,6 +1562,7 @@ static void parsnip_log_session(VkPhysicalDevice phys, const InstanceData *inst)
 
 static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateDevice(
     VkPhysicalDevice phys, const VkDeviceCreateInfo* ci, const VkAllocationCallbacks* alloc, VkDevice* pDev) {
+    g_crash_stage = "CreateDevice";
     InstanceData inst;
     if (!get_inst(phys, &inst) || !inst.create_device) return VK_ERROR_INITIALIZATION_FAILED;
 
@@ -1507,7 +1604,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateDevice(
         PFN_vkGetDeviceProcAddr gdpa = inst.next_gdpa_inst;
         DeviceData dev;
         memset(&dev, 0, sizeof(dev));
-        dev.key = get_key(d); dev.device = d; dev.next_gdpa = gdpa;
+        dev.key = (void*)d; dev.device = d; dev.next_gdpa = gdpa;
         dev.destroy_device = (PFN_vkDestroyDevice)gdpa(d, "vkDestroyDevice");
         dev.cmd_draw = (PFN_vkCmdDraw)gdpa(d, "vkCmdDraw");
         dev.cmd_draw_indexed = (PFN_vkCmdDrawIndexed)gdpa(d, "vkCmdDrawIndexed");
@@ -1528,6 +1625,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateDevice(
             memset(&pp, 0, sizeof(pp));
             inst.get_phys_props(phys, &pp);
             memcpy(dev.pipeline_cache_uuid, pp.pipelineCacheUUID, VK_UUID_SIZE);
+            apply_parsnip_spoof(&pp);
+            parsnip_update_gpu_info(&pp);
         }
         dev.create_image = (PFN_vkCreateImage)gdpa(d, "vkCreateImage");
         dev.destroy_image = (PFN_vkDestroyImage)gdpa(d, "vkDestroyImage");
@@ -1561,6 +1660,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateDevice(
         dev.cmd_blit_image2_khr = (PFN_vkCmdBlitImage2KHR)gdpa(d, "vkCmdBlitImage2KHR");
         dev.device_wait_idle = (PFN_vkDeviceWaitIdle)gdpa(d, "vkDeviceWaitIdle");
         dev.create_swapchain = (PFN_vkCreateSwapchainKHR)gdpa(d, "vkCreateSwapchainKHR");
+        dev.alloc_cmd_bufs = (PFN_vkAllocateCommandBuffers)gdpa(d, "vkAllocateCommandBuffers");
+        dev.free_cmd_bufs = (PFN_vkFreeCommandBuffers)gdpa(d, "vkFreeCommandBuffers");
 
         /* Smart Native BC1-BC3 detection: ONLY pass through if underlying HW genuinely reports
          * textureCompressionBC == VK_TRUE AND SAMPLED_IMAGE_BIT (unless PARSNIP_BC_FORCE_EMU=1) */
@@ -1596,6 +1697,7 @@ static __thread int g_bcn_gipa_depth = 0;
 
 static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateInstance(
     const VkInstanceCreateInfo* ci, const VkAllocationCallbacks* alloc, VkInstance* pInst) {
+    g_crash_stage = "CreateInstance";
     if (!g_real_create_instance) return VK_ERROR_INITIALIZATION_FAILED;
     g_bcn_gipa_depth++;
     VkResult res = g_real_create_instance(ci, alloc, pInst);
@@ -1603,7 +1705,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL bcn_CreateInstance(
         VkInstance inst = *pInst;
         InstanceData d;
         memset(&d, 0, sizeof(d));
-        d.key = get_key(inst);
+        d.key = (void*)inst;
         d.next_gipa = g_real_gipa;
         d.next_gdpa_inst = (PFN_vkGetDeviceProcAddr)g_real_gipa(inst, "vkGetDeviceProcAddr");
         d.destroy_instance = (PFN_vkDestroyInstance)g_real_gipa(inst, "vkDestroyInstance");
@@ -1652,6 +1754,8 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL bcn_GetInstanceProcAddr(VkInstan
     if (strcmp(pName, "vkDestroyDevice") == 0) return (PFN_vkVoidFunction)bcn_DestroyDevice;
     if (strcmp(pName, "vkDeviceWaitIdle") == 0) return (PFN_vkVoidFunction)bcn_DeviceWaitIdle;
     if (strcmp(pName, "vkCreateSwapchainKHR") == 0) return (PFN_vkVoidFunction)bcn_CreateSwapchainKHR;
+    if (strcmp(pName, "vkAllocateCommandBuffers") == 0) return (PFN_vkVoidFunction)bcn_AllocateCommandBuffers;
+    if (strcmp(pName, "vkFreeCommandBuffers") == 0) return (PFN_vkVoidFunction)bcn_FreeCommandBuffers;
     if (strcmp(pName, "vkCreateBuffer") == 0) return (PFN_vkVoidFunction)bcn_CreateBuffer;
     if (strcmp(pName, "vkCreateImage") == 0) return (PFN_vkVoidFunction)bcn_CreateImage;
     if (strcmp(pName, "vkDestroyImage") == 0) return (PFN_vkVoidFunction)bcn_DestroyImage;
@@ -1696,7 +1800,6 @@ static char g_parsnip_unknown_keys[512] = {0};
 static char g_parsnip_auto_profile[256] = "none";
 static char g_crash_report_path[256] = "/sdcard/Download/parsnip_crash_report.txt";
 static char g_crash_proc_name[128] = "unknown";
-static char g_crash_gpu_info[128] = "uninitialized";
 static struct sigaction g_prev_sigact[64];
 static bool g_crash_handler_installed = false;
 
@@ -1719,8 +1822,10 @@ static void parsnip_crash_write_num(int fd, int v) {
 static void parsnip_signal_handler(int sig, siginfo_t *info, void *uctx) {
     int fd = open(g_crash_report_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd >= 0) {
-        parsnip_crash_write_str(fd, "\n=== Parsnip v15.0-r20 Fatal Signal Marker ===\nCopyright (c) 2027 Ammar Ashraf\nSignal: ");
+        parsnip_crash_write_str(fd, "\n=== Parsnip v15.0.1-r21 Fatal Signal Marker ===\nCopyright (c) 2027 Ammar Ashraf\nSignal: ");
         parsnip_crash_write_num(fd, sig);
+        parsnip_crash_write_str(fd, "\nStage: ");
+        parsnip_crash_write_str(fd, (const char *)g_crash_stage);
         parsnip_crash_write_str(fd, "\nProcess: ");
         parsnip_crash_write_str(fd, g_crash_proc_name);
         parsnip_crash_write_str(fd, "\nGPU: ");
@@ -1840,7 +1945,9 @@ static void parsnip_apply_auto_profiles(const char *cmdline) {
         setenv("PARSNIP_MSAA2X_FALLBACK", "4x", 0);
         parsnip_append_auto_tag("gc_wii_ps2");
     } else if (strstr(lower, "winlator") || strstr(lower, "gamehub") ||
-               strstr(lower, "mobox") || strstr(lower, "horizon") || strstr(lower, "micewine")) {
+               strstr(lower, "mobox") || strstr(lower, "horizon") ||
+               strstr(lower, "micewine") || strstr(lower, "exagear") ||
+               strstr(lower, ".exe")) {
         setenv("PARSNIP_HEAP_PERCENT", low_ram ? "0.60" : "0.75", 0);
         setenv("MESA_SHADER_CACHE_DISABLE", "false", 0);
         parsnip_append_auto_tag(low_ram ? "pc_dxvk_lowram" : "pc_dxvk");
@@ -2016,7 +2123,7 @@ static void parsnip_log_session(VkPhysicalDevice phys, const InstanceData *inst)
     time_t now = time(NULL);
     const char *layout = pan_kmod_kbase_atom_layout_name ? pan_kmod_kbase_atom_layout_name() : "mtk72";
     fprintf(f,
-            "=== Parsnip v15.0-r20 Session (ts=%ld) | Copyright (c) 2027 Ammar Ashraf ===\n"
+            "=== Parsnip v15.0.1-r21 Session (ts=%ld) | Copyright (c) 2027 Ammar Ashraf ===\n"
             "  GPU:         %s (vendor=0x%04x device=0x%04x API=%u.%u.%u)\n"
             "  AtomLayout:  %s\n"
             "  Profile:     %s\n"

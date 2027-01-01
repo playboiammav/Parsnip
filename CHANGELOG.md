@@ -1,8 +1,14 @@
 # Changelog
 
-All notable changes to **Parsnip** are documented here in reverse-chronological order, from `r1` through `v15.0 (r20)`.
+All notable changes to **Parsnip** are documented here in reverse-chronological order, from `r1` through `v15.0.1 (r21)`.
 
 ---
+
+## `v15.0.1 (r21)`
+- **Fixed** ICD dispatch-table key mismatch in `panvk_bcn_builtin.c`: Android/Wine/Exagear Vulkan loaders overwrite `*(void**)handle` after `vkCreateInstance` and `vkCreateDevice`, causing `vkEnumerateDeviceExtensionProperties`, `vkGetPhysicalDeviceProperties`, and `vkCreateDevice` to fail on Mali GPUs (reported on Mali-G77 under Exagear). `InstanceData`/`DeviceData` are now keyed by handle pointer with `VkCommandBuffer -> VkDevice` tracking and active-handle fallback.
+- **Fixed** crash report GPU/stage fields: `g_crash_gpu_info` is now populated on `vkGetPhysicalDeviceProperties*` and `vkCreateDevice` regardless of `PARSNIP_LOG`, and `parsnip_signal_handler` records an async-signal-safe `Stage:` marker.
+- **Fixed** Windows path sanitization in `panvk_physical_device.c` (`init_shader_caches` now splits on both `/` and `\` and skips `/data/user/0/*.exe/cache`) and added `exagear`/`.exe` matching to the PC/DXVK auto-profile.
+- **Added** Suite 22 (`tests/test_panvk_r21_loader_overwrite.c`) verifying GPU recognition, extension enumeration, device creation, and BC1 decode after overwriting `*(void**)` on `VkInstance`, `VkPhysicalDevice`, `VkDevice`, and `VkCommandBuffer`.
 
 ## `v15.0 (r20)`
 - **Zero-Config Smart Auto-Profiles (`panvk_bcn_builtin.c`):** Reads `/proc/self/cmdline` and `/proc/meminfo` once at init (`PARSNIP_AUTO_PROFILE=1` default, `0` disables) to apply safe defaults for low-RAM devices (`<=6 GiB` -> `bc_mode=lowmem`), Switch emulators (`fp16_clamp=1`, `msaa2x_fallback=4x`), GameCube/Wii/PS2 (`msaa2x_fallback=4x`), and PC/DXVK wrappers (`heap=0.75`/`0.60`, shader cache enabled). Explicit `parsnip_env.txt` keys and env vars always override auto-profile defaults.
