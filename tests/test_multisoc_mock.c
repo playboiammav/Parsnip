@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026-2027 Ammar Ashraf
+ * Copyright (c) 2027 Ammar Ashraf
  * SPDX-License-Identifier: MIT
  *
  * Runs the ACTUAL stripped production vulkan.panvk_kbase.so against a simulated

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026-2027 Ammar Ashraf
+ * Copyright (c) 2027 Ammar Ashraf
  * SPDX-License-Identifier: MIT
  *
  * Parsnip v9.0 (r11) All-Purpose Verification Suite:

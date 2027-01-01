@@ -12,7 +12,7 @@ This document continues [AUDIT_100_ISSUES.md](AUDIT_100_ISSUES.md) (`#1–#100`)
 | 106–110 | Hardcoded `4096` host `mmap`/alignment fails on 16 KiB Android kernels | `FIXED in Parsnip` | Dynamic `sysconf(_SC_PAGESIZE)` in `kbase_kmod.c` (preserving 4 KiB GPU MMU units) |
 | 111–115 | Binary redistribution / kanging without attribution outside GitHub | `FIXED in Parsnip` | Spec-compliant `Elf64_Nhdr` `.note.parsnip` preserved post-strip + `parsnip-probe --verify` |
 | 116–118 | Launchers need machine-readable driver capability probe | `FIXED in Parsnip` | `parsnip-probe --json` returning verified JSON capabilities |
-| 119–120 | Legal clarity & third-party license separation | `FIXED in Parsnip` | Standardized `Copyright © 2026-2027 Ammar Ashraf`, `LICENSE`, `NOTICE.md`, `.github/FUNDING.yml` |
+| 119–120 | Legal clarity & third-party license separation | `FIXED in Parsnip` | Standardized `Copyright © 2027 Ammar Ashraf`, `LICENSE`, `NOTICE.md`, `.github/FUNDING.yml` |
 
 ---
 
@@ -41,4 +41,4 @@ This document continues [AUDIT_100_ISSUES.md](AUDIT_100_ISSUES.md) (`#1–#100`)
 | 187–194 | Termux Zink / `llama.cpp` / `mpv` onboarding friction | `USER CONFIG / ENV` | `install_termux.sh` ships one-command presets + `parsnip-probe --verify` |
 | 195–200 | Hardware-absent features (`conservative_rasterization` on `<v11`, `geometryShader` on JM, `sampler_filter_minmax` on `<v10`, `v15` `G2-Ultra-NX`) | `UPSTREAM MESA / HW LIMIT` | Honestly gated and documented; never faked |
 
-**Copyright © 2026-2027 Ammar Ashraf**
+**Copyright © 2027 Ammar Ashraf**

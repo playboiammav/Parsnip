@@ -1,6 +1,6 @@
 #version 450
 /*
- * Copyright (c) 2026-2027 Ammar Ashraf
+ * Copyright (c) 2027 Ammar Ashraf
  * SPDX-License-Identifier: MIT
  *
  * wgpu#8643 Workgroup Shared-Memory Atomics Proof:

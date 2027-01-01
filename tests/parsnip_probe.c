@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026-2027 Ammar Ashraf
+ * Copyright (c) 2027 Ammar Ashraf
  * SPDX-License-Identifier: MIT
  *
  * parsnip-probe — Zero-Dependency Android/Termux Diagnostic CLI for Parsnip.
@@ -36,7 +36,7 @@ static const struct {
     char desc[160];
 } g_parsnip_probe_provenance __attribute__((section(".note.parsnip"), used, aligned(4))) = {
     8, 160, 0x50415253U, "PARSNIP",
-    "Parsnip Hardware Probe CLI | v14.1-r17 | Copyright (c) 2026-2027 Ammar Ashraf | License: MIT | Official: https://github.com/playboiammav/Parsnip"
+    "Parsnip Hardware Probe CLI | v14.1-r17 | Copyright (c) 2027 Ammar Ashraf | License: MIT | Official: https://github.com/playboiammav/Parsnip"
 };
 
 typedef VkResult (VKAPI_CALL *PFN_vk_icdNegotiateLoaderICDInterfaceVersion)(uint32_t *);
@@ -216,7 +216,7 @@ int main(int argc, char **argv) {
 
     char note[512];
     int has_note = read_parsnip_note(loaded_path, note, sizeof(note));
-    int note_valid = has_note && strstr(note, "Parsnip") && strstr(note, "Copyright (c) 2026-2027 Ammar Ashraf");
+    int note_valid = has_note && strstr(note, "Parsnip") && strstr(note, "Copyright (c) 2027 Ammar Ashraf");
 
     if (mode_verify) {
         if (note_valid) {
@@ -381,7 +381,7 @@ int main(int argc, char **argv) {
         printf("### Parsnip Hardware Probe Report\n\n");
         printf("| Field | Value |\n|---|---|\n");
         printf("| **Driver** | `%s` (`%s`) |\n", drv.driverInfo, loaded_path);
-        printf("| **Provenance** | `%s` |\n", note_valid ? "VERIFIED (Copyright (c) 2026-2027 Ammar Ashraf)" : "UNVERIFIED");
+        printf("| **Provenance** | `%s` |\n", note_valid ? "VERIFIED (Copyright (c) 2027 Ammar Ashraf)" : "UNVERIFIED");
         printf("| **Dual-Mode** | `HMI=%s` / `Khronos ICD v%u` |\n", pHmi ? "YES" : "NO", icd_ver);
         printf("| **GPU** | `%s` (`vendor=0x%04x device=0x%04x`) |\n", p2.properties.deviceName, p2.properties.vendorID, p2.properties.deviceID);
         printf("| **Vulkan API** | `%u.%u.%u` (`%u` extensions) |\n",

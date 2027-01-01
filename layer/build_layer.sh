@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026-2027 Ammar Ashraf
+# Copyright (c) 2027 Ammar Ashraf
 # Reproducible build script for libVkLayer_mali_compat.so (BC1-BC7 GPU decode + VK_EXT_multi_draw)
 # Produces a pure-C11 Android ARM64 Vulkan layer with ONLY liblog.so, libdl.so, libc.so NEEDED.
 set -euo pipefail

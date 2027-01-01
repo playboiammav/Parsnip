@@ -117,10 +117,10 @@ All 19 unprivileged real-silicon checks on Mali-G57 MC2 (`mt6789`, `env -i PATH=
 
 ## Documentation, Funding & License
 
-- **Docs:** [DirectX Readiness Matrix](docs/DIRECTX_SUPPORT.md) · [Architecture](docs/ARCHITECTURE.md) · [Audit #1–100](docs/AUDIT_100_ISSUES.md) · [Audit #101–200](docs/AUDIT_200_ISSUES.md) · [Audit #201–300](docs/AUDIT_300_ISSUES.md) · [Legal Notice](NOTICE.md)
+- **Docs:** [Changelog (`r1–r17`)](CHANGELOG.md) · [DirectX Readiness Matrix](docs/DIRECTX_SUPPORT.md) · [Architecture](docs/ARCHITECTURE.md) · [Audit #1–100](docs/AUDIT_100_ISSUES.md) · [Audit #101–200](docs/AUDIT_200_ISSUES.md) · [Audit #201–300](docs/AUDIT_300_ISSUES.md) · [Legal Notice](NOTICE.md)
 - **Hardware Testing Fund:** Parsnip is MIT-licensed open-source software. Optional contributions toward acquiring additional Mali test hardware are documented in [SPONSOR.md](SPONSOR.md).
 - **Credits:** Built on [Mesa 3D](https://mesa3d.org/) and the Panfrost / PanVK driver stack maintained by [Collabora](https://www.collabora.com/) and upstream contributors.
 
-**Copyright © 2026-2027 Ammar Ashraf**
+**Copyright © 2027 Ammar Ashraf**
 
 Licensed under the MIT License (`SPDX-License-Identifier: MIT`). See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md).

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026-2027 Ammar Ashraf
+ * Copyright (c) 2027 Ammar Ashraf
  * SPDX-License-Identifier: MIT
  *
  * Parsnip v12.0 (r14) 16 KiB + Block-4x4 BCn Turbo + 2D Array Silicon Verification Suite:

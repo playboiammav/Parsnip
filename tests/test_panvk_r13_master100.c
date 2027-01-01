@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026-2027 Ammar Ashraf
+ * Copyright (c) 2027 Ammar Ashraf
  * SPDX-License-Identifier: MIT
  *
  * Parsnip v11.0 (r13) 100-Issue Master Fix Silicon Verification Suite:

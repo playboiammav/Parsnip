@@ -54,4 +54,4 @@ d3d11.maxFrameLatency = 1
 
 ---
 
-**Copyright © 2026-2027 Ammar Ashraf**
+**Copyright © 2027 Ammar Ashraf**

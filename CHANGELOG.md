@@ -1,0 +1,69 @@
+# Changelog
+
+All notable changes to **Parsnip** are documented here in reverse-chronological order, from `r1` through `v14.1 (r17)`.
+
+---
+
+## `v14.1 (r17)`
+- **CSF `v10–v14` first-boot fixes (`panthor_kmod.c`, `panvk_physical_device.c`, `kbase_kmod.c`):**
+  - Guarded `panthor_kmod_get_csif_props`, `panthor_kmod_get_flush_id`, `panthor_kmod_vm_sync_*`, and `panthor_kmod_bo_*_sync_point` against `kbase_kmod_dev` casts (fixed CSF segfault on device creation).
+  - Removed the `PAN_I_WANT_A_BROKEN_VULKAN_DRIVER` gate on `v11` (`G615`/`G715`) and `v14` (`G1-Ultra`) and set `gpu_variant = 4` for `v11–v14` in `kbase_query_gpuprops()`.
+  - Added 64-bit `ARCH_ID` parsing, `KBASE_IOCTL_MEM_ALLOC_EX` 56B/72B fallback, `ENOTTY`/`EINVAL` CSF probing, and automatic `parsnip_kbase_dump.txt` generation on init failure.
+- **`parsnip-probe --dump-kbase`:** Direct `/dev/mali0` kernel probe that runs independently of PanVK for reporting untested SoCs.
+- **Offline 7-architecture mock suite (`tests/libmock_mali0.c`, `tests/test_multisoc_mock.c`):** Verified `v7`, `v9`, `v10`, `v11`, `v12`, `v13`, and `v14` (`tiler_ir=0` default on `v14`) through instance/device creation and SPIR-V compute pipeline compilation against the stripped production binary.
+- **GitHub Issue Forms & Documentation:** Added `.github/ISSUE_TEMPLATE/` (`config.yml`, `bug_report.yml`, `device_probe.yml`, `feature_request.yml`), unified copyright notices to `2027 Ammar Ashraf`, and tightened `README.md` and `SPONSOR.md`.
+
+## `v14.0 (r16)`
+- **Vulkan 1.3 `*2` BCn interception & edge cases (`panvk_bcn_builtin.c`):** Hooked `vkCmdCopyBufferToImage2`, `vkCmdCopyImage2`, `vkCmdBlitImage2`, and `vkCmdCopyImageToBuffer2` (`+KHR`), verified padded `bufferRowLength`/`bufferImageHeight`, `1x1`/`2x2`/`3x3` tail-mip bounds checks, `lowmem` `*_SRGB` gamma bypass, and persistent disk `VkPipelineCache` (`$TMPDIR/parsnip_bcn_cache_r16.bin`).
+- **Hardware Depth / Reverse-Z fix on `v9` JM (`jm/panvk_vX_cmd_draw.c`):** Wired dynamic `vk_depth_stencil_state` (`depth_function`, `depth_write_enable`, `stencil_test_enable`) into `MALI_DEPTH_STENCIL`.
+- **Sync & budget hardening (`kbase_kmod.c`, `panvk_physical_device.c`):** Fixed `UINT64_MAX` timeline semaphore timeout overflow, added 250 ms TTL caching for `/proc/meminfo` (`VK_EXT_memory_budget`), and added `peak_vram_mb` / `max_submit_ms` to `PARSNIP_HUD_STATS=1`.
+- **Tooling & safety:** Added `PARSNIP_PROFILE=performance|balanced|lowmem|compat` (`profile=`), unknown-key warnings in `parsnip_log.txt`, `parsnip-probe --dx-report`, `parsnip-run` in Termux, 2-bootloop auto-disable guard in Magisk (`post-fs-data.sh` + `service.sh`), and `docs/DIRECTX_SUPPORT.md` + `docs/AUDIT_300_ISSUES.md`.
+
+## `v13.0 (r15)`
+- **ELF provenance:** Embedded spec-compliant `Elf64_Nhdr` `.note.parsnip` in `vulkan.panvk_kbase.so`, `libVkLayer_mali_compat.so`, and `parsnip-probe` (preserved after stripping); added `parsnip-probe --verify` and `--json`.
+- **BCn & profiles:** Upgraded `BC2`/`BC3`/`BC4`/`BC5` compute shaders to Block-4x4 (16 pixels/thread), added `BC3` `lowmem` (`R4G4B4A4_UNORM_PACK16`, 50% VRAM saved), added per-app `[package.name]` INI sections in `parsnip_env.txt`, 4 MiB `parsnip_log.txt` cap, and `PARSNIP_WATCHDOG_MS` (`8000 ms` default).
+- **Documentation & funding:** Added `.github/FUNDING.yml` and `docs/AUDIT_200_ISSUES.md`.
+
+## `v12.0 (r14)`
+- **Android 15–17 16 KiB page-size support:** Linked all binaries with `-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384` (`PT_LOAD Align=0x4000`) and replaced hardcoded 4 KiB host page-size assumptions in `kbase_kmod.c` with `sysconf(_SC_PAGESIZE)`.
+- **Block-4x4 BC1 & 2D array BCn:** Upgraded `BC1` and `BC1_LOWMEM` to 4x4 block-per-invocation with 2D array / layer support; added `NOTICE.md`.
+
+## `v11.0 (r13)`
+- **100-issue ecosystem fixes (`docs/AUDIT_100_ISSUES.md`):** Added `kirin56` 56-byte atom layout + Kirin AFBC linear fallback + `TS=0` fallback, Android 15+ `ro.vendor.arm.gralloc.no_afbc_usage_*` support, `VK_EXT_rasterization_order_attachment_access`, `VK_EXT_astc_decode_mode`, `VK_EXT_extended_dynamic_state3`, `VK_EXT_dynamic_rendering_unused_attachments`, depth-only `D32_SFLOAT` blit, `PARSNIP_FP16_CLAMP` for BC6H, and `PARSNIP_MSAA2X_FALLBACK`.
+
+## `v10.0 (r12)`
+- **D3D12 / Zink / low-RAM features:** Enabled silicon-verified `robustBufferAccess2` / `robustImageAccess2`, `logicOp`, `dualSrcBlend`, `PANVK_BC_MODE=lowmem` for BC1 (`R5G6B5`, 50% VRAM saved), `PARSNIP_HUD_STATS=1`, `parsnip-probe` CLI, and Magisk/KernelSU systemless module package.
+
+## `v9.0 (r11)`
+- **Dual-Mode binary (`HMI` + Khronos ICD):** Exported `vk_icdNegotiateLoaderICDInterfaceVersion`, `vk_icdGetInstanceProcAddr`, and `vk_icdGetPhysicalDeviceProcAddr` alongside Android `HMI`; added live `/proc/meminfo` `VK_EXT_memory_budget`, `Parsnip_Termux` bundle (`parsnip_icd.json` + `install_termux.sh`), and verified INT8/FP16 GEMM + Godot 3,000-object teardown.
+
+## `v8.0 (r10)`
+- **Android 10–17 & unknown-GPU fallback:** Added generic architecture fallback in `pan_model.c`, CSF multi-uAPI struct-size probing (`r32p1–r54p1`), API 29 target linking (`0` `@LIBC_R` symbols), and cache flush hardening after tiler/geometry jobs.
+
+## `v7.0 (r9)`
+- **Universal `v6–v14` (JM + CSF) & `dma-buf` placed map:** Compiled `v10–v14` CSF backends into the single binary, added `dma-buf`-backed `VK_EXT_map_memory_placed` + `vkGetMemoryFdKHR` export, device-shared TLS / 16 MiB command pool cap, and slash-free `meta.json` names (fixing Bannerlator/Winlator `"tmp"` bug).
+
+## `v6.0 (r8)`
+- **Multi-SoC expansion:** Completed Bifrost/Valhall model rows (`G68`/`G77`/`G78`), adaptive `MEM_EXEC_INIT` zone sizing (`16384 -> 4096 -> 2048 -> 1024` pages), imported `dma-buf` cache sync, `KBASE_IOCTL_VERSION_CHECK_CSF` detection, and dedicated ARMSX2 package.
+
+## `v5.0 (r7)`
+- **Multi-SoC atom auto-probe & dynamic heap:** Added runtime `base_jd_atom` layout probing (`mtk72`/`arm64`/`arm72`), `sysinfo()`-scaled `DEVICE_LOCAL` Vulkan heap, `parsnip_env.txt` config loader, and `PARSNIP_LOG=1` session logging.
+
+## `v4.0 (r6)`
+- **OOM & query fixes:** Added command pool auto-trim on `vkResetCommandPool`, skipped redundant CPU `memset` on zeroed `SAME_VA` BOs, implemented `CmdWriteTimestamp2` on JM, and added `PARSNIP_SPOOF` / smart native BC1–BC3 detection.
+
+## `v3.0 (r4–r5)`
+- **Async pipelining & Vulkan 1.4 (`r4` Sprint 1 + `r5`):** Replaced synchronous `poll+read` per submit with a background `/dev/mali0` event-reader `pthread` (`3,656 FPS` AHB stress), fixed SurfaceFlinger `sync_fd` handoff (`*pNativeFenceFd = -1`), enabled Vulkan `1.4.370`, `VK_EXT_robustness2` (`nullDescriptor`), `VK_EXT_sampler_filter_minmax`, and compute BCn blit.
+
+## `v2.0 (r3)`
+- **All-in-one universal JM driver:** Enabled Bifrost `v6/v7` + Valhall `v9` JM in one binary, enabled Mesa disk shader cache, embedded the GPU BC1–BC7 + `VK_EXT_multi_draw` engine directly inside `vulkan.panvk_kbase.so` (removing the need for an external layer), and rebranded the repository to **Parsnip**.
+
+## `v1.1 (r2)` *(Historical Milestone)*
+- **Valhall `v9` JM completeness & stress testing:** Implemented `CmdDrawIndirect`, `CmdDrawIndexedIndirect`, and `CmdDispatchIndirect` on `v9` JM; verified multi-frame AHB stability (`3,306 FPS`) and zero memory leaks. Upgraded standalone `libVkLayer_mali_compat.so` to full GPU BC1–BC7 decompression.
+
+## `v1.0 (r1)` *(Historical Milestone)*
+- **Initial standalone PanVK-on-kbase Android HAL:** Brought up Mesa 27 PanVK directly on Android `/dev/mali0` (`mali_kbase 11.0`, Mali-G57 MC2 `v9` JM) via `kbase_kmod.c` with `HMI` HAL entrypoint, `AHardwareBuffer` / `dma-buf` import, compute + 3D graphics rendering (`CmdDraw` / `CmdDrawIndexed`), and zero Termux runtime dependencies.
+
+---
+
+**Copyright © 2027 Ammar Ashraf**

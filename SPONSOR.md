@@ -22,4 +22,4 @@ Testing releases on unverified devices and submitting `parsnip-probe --dump-kbas
 
 ---
 
-**Copyright © 2026-2027 Ammar Ashraf**
+**Copyright © 2027 Ammar Ashraf**

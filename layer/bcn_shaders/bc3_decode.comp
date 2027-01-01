@@ -1,6 +1,6 @@
 #version 450
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026-2027 Ammar Ashraf
+// Copyright (c) 2027 Ammar Ashraf
 // Block-4x4 Turbo BC3 Decoder (16 pixels per invocation, precomputed 8-alpha & 4-color palettes).
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 

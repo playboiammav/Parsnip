@@ -1,6 +1,6 @@
 # Legal Notice, Copyright & Third-Party Attributions
 
-**Copyright © 2026-2027 Ammar Ashraf**
+**Copyright © 2027 Ammar Ashraf**
 
 ---
 

@@ -1973,13 +1973,13 @@ index 7148e09..8689be3 100644
  		# That may cause symbol collision, so explicitly demote everything.
 diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
 new file mode 100644
-index 0000000..04d15a8
+index 0000000..e718650
 --- /dev/null
 +++ b/src/panfrost/lib/kmod/kbase_kmod.c
 @@ -0,0 +1,1944 @@
 +/*
 + * SPDX-License-Identifier: MIT
-+ * Copyright (c) 2026-2027 Ammar Ashraf
++ * Copyright (c) 2027 Ammar Ashraf
 + */
 +/*
 + * Mali kbase (v11.0 JM /dev/mali0) backend for Mesa pan_kmod.
@@ -2645,7 +2645,7 @@ index 0000000..04d15a8
 +
 +   fprintf(f,
 +           "=== Parsnip v14.1-r17 kbase Init Failure Dump ===\n"
-+           "Copyright (c) 2026-2027 Ammar Ashraf\n"
++           "Copyright (c) 2027 Ammar Ashraf\n"
 +           "Stage:      %s\n"
 +           "Device:     %s (hw=%s plat=%s soc=%s api=%s)\n"
 +           "Kernel:     %s %s (page_size=%ld)\n"

@@ -1,6 +1,6 @@
 #version 450
 /*
- * Copyright (c) 2026-2027 Ammar Ashraf
+ * Copyright (c) 2027 Ammar Ashraf
  * SPDX-License-Identifier: MIT
  *
  * Parsnip PANVK_BC_MODE=lowmem Block-4x4 Turbo BC3 -> RGBA4444 (r16ui) decoder (50% VRAM).

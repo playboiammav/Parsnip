@@ -22,4 +22,4 @@ This document consolidates the **300-issue Android Mali Vulkan ecosystem audit**
 
 ---
 
-**Copyright © 2026-2027 Ammar Ashraf**
+**Copyright © 2027 Ammar Ashraf**

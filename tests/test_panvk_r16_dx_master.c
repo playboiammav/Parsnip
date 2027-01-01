@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026-2027 Ammar Ashraf
+ * Copyright (c) 2027 Ammar Ashraf
  * SPDX-License-Identifier: MIT
  *
  * Suite 16: Parsnip v14.0 (r16) DirectX Readiness & Vulkan 1.3 *2 BCn Master Test
