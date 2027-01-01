@@ -45,6 +45,10 @@ typedef struct {
 static const MockProfile g_profiles[] = {
     /* 1. MediaTek Helio G99 / Dimensity JM (v9, Mali-G57 MC2, r32p1) */
     { "mtk_g57_jm",   false, 11,  0, 0x90930010ULL, 0x5,   0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0},  512, 0, 0, 0, 0, 0, false },
+    /* 1b. Mali-G77 Valhall JM (v9, Exynos 990 / Dimensity 1000+, 0x9080) */
+    { "mali_g77_v9",  false, 11,  0, 0x90800010ULL, 0x1ff, 0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 1024, 0, 0, 0, 0, 0, false },
+    /* 1c. Mali-G72 Bifrost JM (v6, Exynos 9810 / Kirin 970, 0x6221) */
+    { "mali_g72_v6",  false, 11,  0, 0x62210000ULL, 0xfff, 0x07110206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0},  512, 0, 0, 0, 0, 0, false },
     /* 2. MediaTek Dimensity CSF (v11, Mali-G615, r44p0 Duchamp: nr=58 112B, nr=48 24B, MEM_ALLOC_EX 64B) */
     { "mtk_g615_csf",   true,   1, 20, 0xb8030000ULL, 0x3f,  0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 1024, 1, 0, 58, 112, 24, true },
     /* 2b. MediaTek Dimensity 9300+ MT6989 rothko (v12 CSF, Immortalis-G720, r44p1/r52p0: nr=58 112B, nr=48 24B, MEM_ALLOC_EX 64B) */

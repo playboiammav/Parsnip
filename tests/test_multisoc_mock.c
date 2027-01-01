@@ -20,7 +20,7 @@
 typedef PFN_vkVoidFunction (VKAPI_CALL *PFN_gipa)(VkInstance, const char *);
 
 int main(int argc, char **argv) {
-    const char *so_path = (argc > 1) ? argv[1] : "/data/user/0/com.agy/files/mali_panvk/vulkan.panvk_kbase_r21.stripped.so";
+    const char *so_path = (argc > 1) ? argv[1] : "/data/user/0/com.agy/files/mali_panvk/vulkan.panvk_kbase_v0.1.0-alpha.1.stripped.so";
     const char *prof = getenv("PARSNIP_MOCK_PROFILE");
     if (!prof) prof = "unknown";
 
@@ -54,7 +54,7 @@ int main(int argc, char **argv) {
     uint32_t api_maj = VK_API_VERSION_MAJOR(p2.properties.apiVersion);
     uint32_t api_min = VK_API_VERSION_MINOR(p2.properties.apiVersion);
     uint32_t api_pat = VK_API_VERSION_PATCH(p2.properties.apiVersion);
-    int expected_min = (strstr(prof, "kirin_990") || strstr(prof, "amlogic") || strncmp(prof, "v7", 2) == 0) ? 3 : 4;
+    int expected_min = (strstr(prof, "kirin_990") || strstr(prof, "amlogic") || strstr(prof, "_v6") || strncmp(prof, "v7", 2) == 0) ? 3 : 4;
     if ((int)api_min != expected_min) {
         fprintf(stderr, "[%s] unexpected apiVersion %u.%u.%u (expected 1.%d)\n", prof, api_maj, api_min, api_pat, expected_min);
         return 1;

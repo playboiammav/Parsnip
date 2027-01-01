@@ -284,6 +284,28 @@ index f59c422..445d19f 100644
 +
     return NULL;
  }
+diff --git a/src/panfrost/vulkan/csf/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/csf/panvk_vX_cmd_draw.c
+index 823b37d..54dedcf 100644
+--- a/src/panfrost/vulkan/csf/panvk_vX_cmd_draw.c
++++ b/src/panfrost/vulkan/csf/panvk_vX_cmd_draw.c
+@@ -596,6 +596,8 @@ emit_varying_descs(const struct panvk_cmd_buffer *cmdbuf,
+    const struct panvk_shader_variant *vs = get_hw_vs(cmdbuf);
+    const struct panvk_shader_variant *fs =
+       panvk_shader_only_variant(get_fs(cmdbuf));
++   if (!vs || !fs)
++      return;
+ 
+    const struct pan_varying_layout *vs_layout = &vs->info.varyings.formats;
+    const struct pan_varying_layout *fs_format = &fs->info.varyings.formats;
+@@ -641,6 +643,8 @@ emit_varying_descs(const struct panvk_cmd_buffer *cmdbuf,
+ static VkResult
+ prepare_fs_driver_set(struct panvk_cmd_buffer *cmdbuf)
+ {
++   if (!cmdbuf->state.gfx.fs.shader)
++      return VK_SUCCESS;
+    const struct panvk_shader_desc_info *fs_desc_info =
+       &cmdbuf->state.gfx.fs.shader->desc_info;
+    struct panvk_shader_desc_state *fs_desc_state = &cmdbuf->state.gfx.fs.desc;
 diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
 index 634e828..e3b9d5c 100644
 --- a/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
@@ -371,7 +393,7 @@ index 634e828..e3b9d5c 100644
     unsigned indirect_dep = 0;
     if (indirect) {
 diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
-index 0d2dcc9..eebec97 100644
+index 0d2dcc9..f95f369 100644
 --- a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
 +++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
 @@ -41,6 +41,8 @@
@@ -383,7 +405,7 @@ index 0d2dcc9..eebec97 100644
  struct panvk_draw_data {
     struct panvk_draw_info info;
     unsigned vertex_range;
-@@ -1861,6 +1863,512 @@ panvk_per_arch(CmdDrawIndexedIndirect)(VkCommandBuffer commandBuffer,
+@@ -1861,6 +1863,520 @@ panvk_per_arch(CmdDrawIndexedIndirect)(VkCommandBuffer commandBuffer,
     panvk_cmd_draw_indirect(cmdbuf, &draw);
  }
  
@@ -535,6 +557,12 @@ index 0d2dcc9..eebec97 100644
 +   if (!vs_shader)
 +      return;
 +
++   if (!indirect_cmd_addr && (count == 0 || instanceCount == 0))
++      return;
++
++   if (cmdbuf->vk.dynamic_graphics_state.rs.rasterizer_discard_enable)
++      return;
++
 +   if (indexed && gfx->ib.size == 0)
 +      return;
 +
@@ -668,12 +696,14 @@ index 0d2dcc9..eebec97 100644
 +   const struct vk_viewport_state *vp = &cmdbuf->vk.dynamic_graphics_state.vp;
 +   if (vp->scissor_count > 0) {
 +      const VkRect2D *sc = &vp->scissors[0];
++      if (sc->extent.width == 0 || sc->extent.height == 0)
++         return;
 +      if (sc->offset.x > 0) minx = (uint32_t)sc->offset.x;
 +      if (sc->offset.y > 0) miny = (uint32_t)sc->offset.y;
-+      if (sc->extent.width > 0)
-+         maxx = MIN2(maxx, minx + sc->extent.width - 1);
-+      if (sc->extent.height > 0)
-+         maxy = MIN2(maxy, miny + sc->extent.height - 1);
++      if (minx > maxx || miny > maxy)
++         return;
++      maxx = MIN2(maxx, minx + sc->extent.width - 1);
++      maxy = MIN2(maxy, miny + sc->extent.height - 1);
 +   }
 +
 +   bool has_var = fs != NULL && panvk_priv_mem_check_alloc(vs->spds.var);
@@ -1181,8 +1211,27 @@ index baf3db2..0051c68 100644
     pan_kmod_bo_put(bo);
     return VK_SUCCESS;
  }
+diff --git a/src/panfrost/vulkan/panvk_host_copy.c b/src/panfrost/vulkan/panvk_host_copy.c
+index fa5f2b9..8dae8b4 100644
+--- a/src/panfrost/vulkan/panvk_host_copy.c
++++ b/src/panfrost/vulkan/panvk_host_copy.c
+@@ -260,9 +260,11 @@ munmap_planes(struct panvk_image *img,
+ 
+       /* No need to call pan_kmod_flush_bo_map_syncs() even if we've written to
+        * the image. This will be done just before the next submit. */
+-      ASSERTED int ret =
+-         os_munmap(plane_ptrs[i], pan_kmod_bo_size(img->planes[i].mem->bo));
+-      assert(!ret);
++      if (!pan_kmod_is_kbase_fd(img->planes[i].mem->bo->dev->fd)) {
++         ASSERTED int ret =
++            os_munmap(plane_ptrs[i], pan_kmod_bo_size(img->planes[i].mem->bo));
++         assert(!ret);
++      }
+ 
+       /* Make sure we reset all mapping entries pointing to the same virtual
+        * address so we don't end up with double-munmap() cases. */
 diff --git a/src/panfrost/vulkan/panvk_image.c b/src/panfrost/vulkan/panvk_image.c
-index e1ae24c..d645bf0 100644
+index e1ae24c..2c32a70 100644
 --- a/src/panfrost/vulkan/panvk_image.c
 +++ b/src/panfrost/vulkan/panvk_image.c
 @@ -178,8 +178,36 @@ panvk_image_can_use_mod(struct panvk_image *image,
@@ -1243,6 +1292,15 @@ index e1ae24c..d645bf0 100644
  
     return mod;
  }
+@@ -704,7 +742,7 @@ panvk_image_plane_bind_mem(struct panvk_device *dev,
+       pan_kmod_queue_bo_map_sync(mem->bo, state_offset, cpu_map + state_offset,
+                                  crc_size, PAN_KMOD_BO_SYNC_CPU_CACHE_FLUSH);
+ 
+-      if (temporary_map) {
++      if (temporary_map && !pan_kmod_is_kbase_fd(mem->bo->dev->fd)) {
+          int ret = os_munmap(cpu_map, pan_kmod_bo_size(mem->bo));
+          assert(!ret);
+       }
 diff --git a/src/panfrost/vulkan/panvk_instance.c b/src/panfrost/vulkan/panvk_instance.c
 index b519885..1d1cadc 100644
 --- a/src/panfrost/vulkan/panvk_instance.c
@@ -1393,7 +1451,7 @@ index 0e7a6ce..856b52a 100644
  struct panvk_pool_properties {
     /* BO flags to use in the pool */
 diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
-index 9c14f7f..f51e169 100644
+index 9c14f7f..e001941 100644
 --- a/src/panfrost/vulkan/panvk_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_physical_device.c
 @@ -31,6 +31,9 @@
@@ -1457,7 +1515,7 @@ index 9c14f7f..f51e169 100644
     _mesa_blake3_update(&blake3_ctx, &device->kmod.dev->props.gpu_id,
                       sizeof(device->kmod.dev->props.gpu_id));
  
-+   static const char parsnip_ver[] = "Parsnip-v15.0.1-r21";
++   static const char parsnip_ver[] = "Parsnip-v0.1.0-alpha.1";
 +   _mesa_blake3_update(&blake3_ctx, parsnip_ver, sizeof(parsnip_ver));
 +
     unsigned char blake3[BLAKE3_KEY_LEN];
@@ -1673,6 +1731,52 @@ index 9c14f7f..f51e169 100644
  
           /* From the Vulkan 1.3.278 spec:
            *
+diff --git a/src/panfrost/vulkan/panvk_priv_bo.c b/src/panfrost/vulkan/panvk_priv_bo.c
+index e9b196e..e413902 100644
+--- a/src/panfrost/vulkan/panvk_priv_bo.c
++++ b/src/panfrost/vulkan/panvk_priv_bo.c
+@@ -105,7 +105,7 @@ err_return_va:
+    }
+ 
+ err_munmap_bo:
+-   if (priv_bo->addr.host) {
++   if (priv_bo->addr.host && !pan_kmod_is_kbase_fd(dev->kmod.dev->fd)) {
+       ret = os_munmap(priv_bo->addr.host, pan_kmod_bo_size(bo));
+       assert(!ret);
+    }
+@@ -165,7 +165,7 @@ panvk_priv_bo_destroy(struct panvk_priv_bo *priv_bo)
+       panvk_as_free(dev, op.va.start, op.va.size);
+    }
+ 
+-   if (priv_bo->addr.host) {
++   if (priv_bo->addr.host && !pan_kmod_is_kbase_fd(dev->kmod.dev->fd)) {
+       ret = os_munmap(priv_bo->addr.host, pan_kmod_bo_size(priv_bo->bo));
+       assert(!ret);
+    }
+diff --git a/src/panfrost/vulkan/panvk_vX_blend.c b/src/panfrost/vulkan/panvk_vX_blend.c
+index 80de080..1df4668 100644
+--- a/src/panfrost/vulkan/panvk_vX_blend.c
++++ b/src/panfrost/vulkan/panvk_vX_blend.c
+@@ -277,8 +277,8 @@ panvk_per_arch(blend_emit_descs)(struct panvk_cmd_buffer *cmdbuf,
+    const struct vk_color_attachment_location_state *cal = &dyns->cal;
+    const struct panvk_shader_variant *fs =
+       panvk_shader_only_variant(cmdbuf->state.gfx.fs.shader);
+-   const struct pan_shader_info *fs_info = &fs->info;
+-   uint64_t fs_code = panvk_shader_variant_get_dev_addr(fs);
++   const struct pan_shader_info *fs_info = fs ? &fs->info : NULL;
++   uint64_t fs_code = fs ? panvk_shader_variant_get_dev_addr(fs) : 0;
+    const struct panvk_rendering_state *render = &cmdbuf->state.gfx.render;
+    const VkFormat *color_attachment_formats = render->color_attachments.fmts;
+    const uint8_t *color_attachment_samples = render->color_attachments.samples;
+@@ -312,7 +312,7 @@ panvk_per_arch(blend_emit_descs)(struct panvk_cmd_buffer *cmdbuf,
+       if (loc == MESA_VK_ATTACHMENT_UNUSED)
+          continue;
+ 
+-      if (!(fs_info->outputs_written & BITFIELD_BIT(FRAG_RESULT_DATA0 + loc)))
++      if (!fs_info || !(fs_info->outputs_written & BITFIELD_BIT(FRAG_RESULT_DATA0 + loc)))
+          continue;
+ 
+       /* At this point, we know it's mapped to a shader location. */
 diff --git a/src/panfrost/vulkan/panvk_vX_cmd_frame_shaders.c b/src/panfrost/vulkan/panvk_vX_cmd_frame_shaders.c
 index 137c8dd..651583e 100644
 --- a/src/panfrost/vulkan/panvk_vX_cmd_frame_shaders.c
@@ -1696,6 +1800,50 @@ index 137c8dd..651583e 100644
  #if PAN_ARCH >= 11
        cfg.flags_2.no_shader_depth_read =
           !(locations_read & BITFIELD_BIT(FRAG_RESULT_DEPTH));
+diff --git a/src/panfrost/vulkan/panvk_vX_descriptor_set.c b/src/panfrost/vulkan/panvk_vX_descriptor_set.c
+index 578e278..6253ce7 100644
+--- a/src/panfrost/vulkan/panvk_vX_descriptor_set.c
++++ b/src/panfrost/vulkan/panvk_vX_descriptor_set.c
+@@ -116,9 +116,16 @@ write_sampler_desc(struct panvk_descriptor_set *set,
+          return;
+       sampler = binding_layout->immutable_samplers[elem];
+    } else {
++      if (pImageInfo->sampler == VK_NULL_HANDLE) {
++         write_nulldesc(set, binding, elem);
++         return;
++      }
+       sampler = panvk_sampler_from_handle(pImageInfo->sampler);
+    }
+-   assert(sampler);
++   if (!sampler) {
++      write_nulldesc(set, binding, elem);
++      return;
++   }
+    write_desc(set, binding, elem, &sampler->descs[0]);
+ }
+ 
+@@ -181,11 +188,16 @@ write_combined_image_sampler(struct panvk_descriptor_set *set,
+          write_desc_data(set, binding, elem, tex_size, sampler->descs,
+                          sampler->desc_count * PANVK_DESCRIPTOR_SIZE);
+    } else {
+-      assert(pImageInfo->sampler);
+-      const struct panvk_sampler *sampler =
+-         panvk_sampler_from_handle(pImageInfo->sampler);
+-      write_desc_data(set, binding, elem, tex_size, sampler->descs,
+-                      sampler->desc_count * PANVK_DESCRIPTOR_SIZE);
++      if (pImageInfo->sampler == VK_NULL_HANDLE) {
++         uint8_t zero_desc[PANVK_DESCRIPTOR_SIZE] = { 0 };
++         write_desc_data(set, binding, elem, tex_size, zero_desc,
++                         PANVK_DESCRIPTOR_SIZE);
++      } else {
++         const struct panvk_sampler *sampler =
++            panvk_sampler_from_handle(pImageInfo->sampler);
++         write_desc_data(set, binding, elem, tex_size, sampler->descs,
++                         sampler->desc_count * PANVK_DESCRIPTOR_SIZE);
++      }
+    }
+ 
+    if (pImageInfo->imageView == VK_NULL_HANDLE) {
 diff --git a/src/panfrost/vulkan/panvk_vX_device.c b/src/panfrost/vulkan/panvk_vX_device.c
 index b428348..b5aa934 100644
 --- a/src/panfrost/vulkan/panvk_vX_device.c
@@ -1721,7 +1869,7 @@ index b428348..b5aa934 100644
     if (!device->kmod.dev) {
        result = panvk_errorf(instance, VK_ERROR_OUT_OF_HOST_MEMORY,
 diff --git a/src/panfrost/vulkan/panvk_vX_physical_device.c b/src/panfrost/vulkan/panvk_vX_physical_device.c
-index c342e59..3c4098d 100644
+index c342e59..df0ccfb 100644
 --- a/src/panfrost/vulkan/panvk_vX_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_vX_physical_device.c
 @@ -50,7 +50,10 @@ panvk_per_arch(get_physical_device_extensions)(
@@ -1862,7 +2010,7 @@ index c342e59..3c4098d 100644
     snprintf(properties->driverName, VK_MAX_DRIVER_NAME_SIZE, "panvk");
     snprintf(properties->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
 -            "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
-+            "Mesa " PACKAGE_VERSION " (Parsnip v15.0.1-r21)");
++            "Mesa " PACKAGE_VERSION " (Parsnip v0.1.0-alpha.1)");
  
     if (instance->drirc.misc.enable_gs_xfb) {
        properties->maxGeometryShaderInvocations = 32;

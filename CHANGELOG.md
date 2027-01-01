@@ -1,8 +1,17 @@
 # Changelog
 
-All notable changes to **Parsnip** are documented here in reverse-chronological order, from `r1` through `v15.0.1 (r21)`.
+All notable changes to **Parsnip** are documented here in reverse-chronological order. Starting with `v0.1.0-alpha.1`, Parsnip uses SemVer pre-release versioning instead of the legacy `v14/v15 (rN)` scheme.
 
 ---
+
+## `v0.1.0-alpha.1` (Pre-release)
+- **Fixed** `panvk_priv_bo_destroy()`, `panvk_host_copy.c`, and `panvk_image.c` calling `os_munmap()` on `kbase` `SAME_VA` BOs before `pan_kmod_bo_put()`, which caused `SIGSEGV (SEGV_MAPERR)` in `write_combined_image_sampler()` when `PARSNIP_BO_POOL=1` recycled an unmapped VMA; added `msync(..., MS_ASYNC)` VMA-liveness guard in `kbase_kmod_bo_free()`.
+- **Fixed** NULL dereference in `panvk_per_arch(blend_emit_descs)` (`panvk_vX_blend.c`) when `fs == NULL` during depth-only / Z-prepass / shadow-map draws (`v6–v14`).
+- **Fixed** NULL sampler dereference in `write_sampler_desc()` and `write_combined_image_sampler()` (`panvk_vX_descriptor_set.c`) when `VK_NULL_HANDLE` is passed under `VK_EXT_robustness2` (`v6–v14`).
+- **Fixed** missing zero-count draw, `rasterizerDiscardEnable`, and empty/out-of-bounds scissor guards in `jm/panvk_vX_cmd_draw.c` (`v9`), plus `fs == NULL` guards in `csf/panvk_vX_cmd_draw.c` (`v10–v14`).
+- **Changed** Android Scoped Storage config/log lookup to check `/sdcard/Android/data/<pkg>/files/` before `/sdcard/Download/` for `parsnip_env.txt`, `parsnip_log.txt`, `parsnip_stats.txt`, and `parsnip_crash_report.txt`.
+- **Changed** BCn documentation to clarify **built-in GPU compute BC1–BC7 decoding** (mobile Mali GPUs lack fixed-function hardware BCn decoders; Parsnip decodes BC1–BC7 blocks in-driver via GPU compute shaders into uncompressed backing formats).
+- **Added** `tests/test_panvk_r22_desc_pool_recycle.c`, `tests/test_panvk_engine_torture.c`, and strict mock profiles `mali_g72_v6` (`v6`) and `mali_g77_v9` (`v9`) (`16/16` mock profiles PASS).
 
 ## `v15.0.1 (r21)`
 - **Fixed** ICD dispatch-table key mismatch in `panvk_bcn_builtin.c`: Android/Wine/Exagear Vulkan loaders overwrite `*(void**)handle` after `vkCreateInstance` and `vkCreateDevice`, causing `vkEnumerateDeviceExtensionProperties`, `vkGetPhysicalDeviceProperties`, and `vkCreateDevice` to fail on Mali GPUs (reported on Mali-G77 under Exagear). `InstanceData`/`DeviceData` are now keyed by handle pointer with `VkCommandBuffer -> VkDevice` tracking and active-handle fallback.
@@ -84,7 +93,7 @@ All notable changes to **Parsnip** are documented here in reverse-chronological 
 - **Multi-SoC atom auto-probe & dynamic heap:** Added runtime `base_jd_atom` layout probing (`mtk72`/`arm64`/`arm72`), `sysinfo()`-scaled `DEVICE_LOCAL` Vulkan heap, `parsnip_env.txt` config loader, and `PARSNIP_LOG=1` session logging.
 
 ## `v4.0 (r6)`
-- **OOM & query fixes:** Added command pool auto-trim on `vkResetCommandPool`, skipped redundant CPU `memset` on zeroed `SAME_VA` BOs, implemented `CmdWriteTimestamp2` on JM, and added `PARSNIP_SPOOF` / smart native BC1–BC3 detection.
+- **OOM & query fixes:** Added command pool auto-trim on `vkResetCommandPool`, skipped redundant CPU `memset` on zeroed `SAME_VA` BOs, implemented `CmdWriteTimestamp2` on JM, and added `PARSNIP_SPOOF` / built-in GPU compute BC1–BC3 capability checks.
 
 ## `v3.0 (r4–r5)`
 - **Async pipelining & Vulkan 1.4 (`r4` Sprint 1 + `r5`):** Replaced synchronous `poll+read` per submit with a background `/dev/mali0` event-reader `pthread` (`3,656 FPS` AHB stress), fixed SurfaceFlinger `sync_fd` handoff (`*pNativeFenceFd = -1`), enabled Vulkan `1.4.370`, `VK_EXT_robustness2` (`nullDescriptor`), `VK_EXT_sampler_filter_minmax`, and compute BCn blit.

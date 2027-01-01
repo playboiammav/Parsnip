@@ -1822,7 +1822,7 @@ static void parsnip_crash_write_num(int fd, int v) {
 static void parsnip_signal_handler(int sig, siginfo_t *info, void *uctx) {
     int fd = open(g_crash_report_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd >= 0) {
-        parsnip_crash_write_str(fd, "\n=== Parsnip v15.0.1-r21 Fatal Signal Marker ===\nCopyright (c) 2027 Ammar Ashraf\nSignal: ");
+        parsnip_crash_write_str(fd, "\n=== Parsnip v0.1.0-alpha.1 Fatal Signal Marker ===\nCopyright (c) 2027 Ammar Ashraf\nSignal: ");
         parsnip_crash_write_num(fd, sig);
         parsnip_crash_write_str(fd, "\nStage: ");
         parsnip_crash_write_str(fd, (const char *)g_crash_stage);
@@ -1864,8 +1864,13 @@ static void parsnip_install_crash_handler(const char *cmdline) {
     } else if (access("/sdcard/Download", W_OK) == 0) {
         strncpy(g_crash_report_path, "/sdcard/Download/parsnip_crash_report.txt", sizeof(g_crash_report_path) - 1);
     } else {
+        char app_dir[192] = {0};
+        if (cmdline && cmdline[0] && strchr(cmdline, '.') && !strchr(cmdline, '/'))
+            snprintf(app_dir, sizeof(app_dir), "/sdcard/Android/data/%s/files", cmdline);
         const char *tmp = getenv("TMPDIR");
-        if (tmp && tmp[0])
+        if (app_dir[0] && access(app_dir, W_OK) == 0)
+            snprintf(g_crash_report_path, sizeof(g_crash_report_path), "%s/parsnip_crash_report.txt", app_dir);
+        else if (tmp && tmp[0])
             snprintf(g_crash_report_path, sizeof(g_crash_report_path), "%s/parsnip_crash_report.txt", tmp);
         else
             strncpy(g_crash_report_path, "/data/local/tmp/parsnip_crash_report.txt", sizeof(g_crash_report_path) - 1);
@@ -1989,20 +1994,29 @@ static void parsnip_load_env_file(void) {
         fclose(cf);
     }
 
+    char app_ext_env[256] = {0};
+    char app_cache_env[256] = {0};
+    if (cmdline[0] && strchr(cmdline, '.') && !strchr(cmdline, '/')) {
+        snprintf(app_ext_env, sizeof(app_ext_env), "/sdcard/Android/data/%s/files/parsnip_env.txt", cmdline);
+        snprintf(app_cache_env, sizeof(app_cache_env), "/data/user/0/%s/cache/parsnip_env.txt", cmdline);
+    }
+
     char tmp_path[256] = {0};
     const char *tmpdir = getenv("TMPDIR");
     if (tmpdir && tmpdir[0])
         snprintf(tmp_path, sizeof(tmp_path), "%s/parsnip_env.txt", tmpdir);
 
-    const char *paths[4] = {
-        "/sdcard/Download/parsnip_env.txt",
+    const char *paths[6] = {
+        app_ext_env[0] ? app_ext_env : NULL,
+        app_cache_env[0] ? app_cache_env : NULL,
         tmp_path[0] ? tmp_path : NULL,
+        "/sdcard/Download/parsnip_env.txt",
         "./parsnip_env.txt",
         "/data/local/tmp/parsnip_env.txt",
     };
     const char *custom = getenv("PARSNIP_ENV_FILE");
     FILE *f = (custom && custom[0]) ? fopen(custom, "r") : NULL;
-    for (int i = 0; !f && i < 4; ++i)
+    for (int i = 0; !f && i < 6; ++i)
         if (paths[i]) f = fopen(paths[i], "r");
     if (!f) {
         const char *env_prof = getenv("PARSNIP_PROFILE");
@@ -2107,8 +2121,24 @@ static void parsnip_log_session(VkPhysicalDevice phys, const InstanceData *inst)
              VK_API_VERSION_PATCH(props.apiVersion));
 
     const char *custom_log = getenv("PARSNIP_LOG_FILE");
+    char fallback_log[256] = {0};
     const char *log_path = (custom_log && custom_log[0]) ? custom_log : "/sdcard/Download/parsnip_log.txt";
     FILE *f = fopen(log_path, "a");
+    if (!f && (!custom_log || !custom_log[0])) {
+        if (g_crash_proc_name[0] && strchr(g_crash_proc_name, '.') && !strchr(g_crash_proc_name, '/')) {
+            snprintf(fallback_log, sizeof(fallback_log), "/sdcard/Android/data/%s/files/parsnip_log.txt", g_crash_proc_name);
+            log_path = fallback_log;
+            f = fopen(log_path, "a");
+        }
+    }
+    if (!f && (!custom_log || !custom_log[0])) {
+        const char *tmp = getenv("TMPDIR");
+        if (tmp && tmp[0]) {
+            snprintf(fallback_log, sizeof(fallback_log), "%s/parsnip_log.txt", tmp);
+            log_path = fallback_log;
+            f = fopen(log_path, "a");
+        }
+    }
     if (!f && (!custom_log || !custom_log[0])) {
         log_path = "/data/local/tmp/parsnip_log.txt";
         f = fopen(log_path, "a");
@@ -2123,7 +2153,7 @@ static void parsnip_log_session(VkPhysicalDevice phys, const InstanceData *inst)
     time_t now = time(NULL);
     const char *layout = pan_kmod_kbase_atom_layout_name ? pan_kmod_kbase_atom_layout_name() : "mtk72";
     fprintf(f,
-            "=== Parsnip v15.0.1-r21 Session (ts=%ld) | Copyright (c) 2027 Ammar Ashraf ===\n"
+            "=== Parsnip v0.1.0-alpha.1 Session (ts=%ld) | Copyright (c) 2027 Ammar Ashraf ===\n"
             "  GPU:         %s (vendor=0x%04x device=0x%04x API=%u.%u.%u)\n"
             "  AtomLayout:  %s\n"
             "  Profile:     %s\n"
