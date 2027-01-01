@@ -40,41 +40,45 @@ typedef struct {
     uint32_t csf_grp_sz;     /* 112, 40, or 32 */
     uint32_t csf_tiler_sz;   /* 24 or 16 (at nr=48) */
     bool force_alloc_ex;     /* reject nr=5 MEM_ALLOC with ENOTTY -> require nr=59 (64B) MEM_ALLOC_EX */
+    bool reject_coherent_local; /* Exynos 9610 kernel 4.14 rejects BASE_MEM_COHERENT_LOCAL (0x800) */
+    bool reject_exec_init;      /* Exynos 9610 kernel 4.14 rejects KBASE_IOCTL_MEM_EXEC_INIT (ENOTTY) */
 } MockProfile;
 
 static const MockProfile g_profiles[] = {
     /* 1. MediaTek Helio G99 / Dimensity JM (v9, Mali-G57 MC2, r32p1) */
-    { "mtk_g57_jm",   false, 11,  0, 0x90930010ULL, 0x5,   0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0},  512, 0, 0, 0, 0, 0, false },
+    { "mtk_g57_jm",   false, 11,  0, 0x90930010ULL, 0x5,   0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0},  512, 0, 0, 0, 0, 0, false, false, false },
     /* 1b. Mali-G77 Valhall JM (v9, Exynos 990 / Dimensity 1000+, 0x9080) */
-    { "mali_g77_v9",  false, 11,  0, 0x90800010ULL, 0x1ff, 0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 1024, 0, 0, 0, 0, 0, false },
+    { "mali_g77_v9",  false, 11,  0, 0x90800010ULL, 0x1ff, 0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 1024, 0, 0, 0, 0, 0, false, false, false },
     /* 1c. Mali-G72 Bifrost JM (v6, Exynos 9810 / Kirin 970, 0x6221) */
-    { "mali_g72_v6",  false, 11,  0, 0x62210000ULL, 0xfff, 0x07110206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0},  512, 0, 0, 0, 0, 0, false },
+    { "mali_g72_v6",  false, 11,  0, 0x62210000ULL, 0xfff, 0x07110206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0},  512, 0, 0, 0, 0, 0, false, false, false },
+    /* 1d. Samsung Galaxy A50 (Exynos 9610, Mali-G72 MP3, Bifrost v6, kernel 4.14, Android 11) */
+    { "exynos9610_g72_v6_a11", false, 11, 14, 0x62210000ULL, 0x7, 0x07110206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 512, 0, 0, 0, 0, 0, false, true, true },
     /* 2. MediaTek Dimensity CSF (v11, Mali-G615, r44p0 Duchamp: nr=58 112B, nr=48 24B, MEM_ALLOC_EX 64B) */
-    { "mtk_g615_csf",   true,   1, 20, 0xb8030000ULL, 0x3f,  0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 1024, 1, 0, 58, 112, 24, true },
+    { "mtk_g615_csf",   true,   1, 20, 0xb8030000ULL, 0x3f,  0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 1024, 1, 0, 58, 112, 24, true, false, false },
     /* 2b. MediaTek Dimensity 9300+ MT6989 rothko (v12 CSF, Immortalis-G720, r44p1/r52p0: nr=58 112B, nr=48 24B, MEM_ALLOC_EX 64B) */
-    { "mtk_mt6989_g720",true,   1, 25, 0xc8000000ULL, 0xfff, 0x08130206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 2048, 1, 0, 58, 112, 24, true },
+    { "mtk_mt6989_g720",true,   1, 25, 0xc8000000ULL, 0xfff, 0x08130206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 2048, 1, 0, 58, 112, 24, true, false, false },
     /* 3. Google Tensor G1 (v9 JM, Mali-G78, r32p1-00pxl1) */
-    { "tensor_g1_jm", false, 11,  0, 0x92020010ULL, 0xffff,0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 1024, 0, 0, 0, 0, 0, false },
+    { "tensor_g1_jm", false, 11,  0, 0x92020010ULL, 0xffff,0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 1024, 0, 0, 0, 0, 0, false, false, false },
     /* 4. Google Tensor G2 (v10 CSF, Mali-G710, r38p1: nr=58 40B, nr=48 24B) */
-    { "tensor_g2_csf",true,   1, 15, 0xa8020000ULL, 0x7f,  0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 1024, 1, 0, 58,  40, 24, false },
+    { "tensor_g2_csf",true,   1, 15, 0xa8020000ULL, 0x7f,  0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 1024, 1, 0, 58,  40, 24, false, false, false },
     /* 5. Google Tensor G3/G4 (v11 CSF, Mali-G715, r47p0/r52p0: nr=58 112B, nr=48 24B) */
-    { "tensor_g4_csf",true,   1, 25, 0xb8020000ULL, 0x7f,  0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 1024, 1, 0, 58, 112, 24, false },
+    { "tensor_g4_csf",true,   1, 25, 0xb8020000ULL, 0x7f,  0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 1024, 1, 0, 58, 112, 24, false, false, false },
     /* 6. Samsung Exynos 1380 (v9 JM, Mali-G68, r38p1/r44p0) */
-    { "exynos_1380",  false, 11,  0, 0x92040000ULL, 0x1f,  0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 1024, 0, 0, 0, 0, 0, false },
+    { "exynos_1380",  false, 11,  0, 0x92040000ULL, 0x1f,  0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 1024, 0, 0, 0, 0, 0, false, false, false },
     /* 7. Huawei Kirin 990 (v7 JM, Mali-G76, kirin56 56B atom, TS=0) */
-    { "kirin_990",    false, 11, 16, 0x72010000ULL, 0xffff,0x07110206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0},  512, 0, 0, 0, 0, 0, false },
+    { "kirin_990",    false, 11, 16, 0x72010000ULL, 0xffff,0x07110206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0},  512, 0, 0, 0, 0, 0, false, false, false },
     /* 8. Unisoc UMS9230 T606 (v9 JM, Mali-G57, r40p0) */
-    { "unisoc_t606",  false, 11,  0, 0x90910000ULL, 0x1,   0x08110206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0},  512, 0, 0, 0, 0, 0, false },
+    { "unisoc_t606",  false, 11,  0, 0x90910000ULL, 0x1,   0x08110206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0},  512, 0, 0, 0, 0, 0, false, false, false },
     /* 9. Amlogic / ChromeOS Bifrost (v7 JM, Mali-G52 r1, r32p1) */
-    { "amlogic_g52",  false, 11,  0, 0x74020000ULL, 0x3,   0x07110206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0},  512, 0, 0, 0, 0, 0, false },
+    { "amlogic_g52",  false, 11,  0, 0x74020000ULL, 0x3,   0x07110206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0},  512, 0, 0, 0, 0, 0, false, false, false },
     /* 10. ARM Official DDK r32p1 Legacy CSF (v10, Mali-G610: nr=42 32B _1_6, nr=48 16B _1_13) */
-    { "arm_r32_csf",  true,   1,  6, 0xa8070000ULL, 0x3f,  0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 1024, 1, 0, 42,  32, 16, false },
+    { "arm_r32_csf",  true,   1,  6, 0xa8070000ULL, 0x3f,  0x08120206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 1024, 1, 0, 42,  32, 16, false, false, false },
     /* 11. ARM 5th-Gen CSF v12 (Immortalis-G720, r47p0) */
-    { "arm_v12_g720", true,   1, 25, 0xc8000000ULL, 0xfff, 0x08130206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 2048, 1, 0, 58, 112, 24, false },
+    { "arm_v12_g720", true,   1, 25, 0xc8000000ULL, 0xfff, 0x08130206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 2048, 1, 0, 58, 112, 24, false, false, false },
     /* 12. ARM 5th-Gen CSF v13 (Immortalis-G925, r51p0) */
-    { "arm_v13_g925", true,   1, 30, 0xd8000000ULL, 0xfff, 0x08130206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 2048, 1, 0, 58, 112, 24, false },
+    { "arm_v13_g925", true,   1, 30, 0xd8000000ULL, 0xfff, 0x08130206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 2048, 1, 0, 58, 112, 24, false, false, false },
     /* 13. ARM 5th-Gen CSF v14 (Mali-G1-Ultra, r52p0: Tiler IR OFF default, MEM_ALLOC_EX 64B) */
-    { "arm_v14_g1u",  true,   1, 35, 0xe8000000ULL, 0xfff, 0x08130206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 2048, 1, 0, 58, 112, 24, true },
+    { "arm_v14_g1u",  true,   1, 35, 0xe8000000ULL, 0xfff, 0x08130206ULL, 0x809, 0x1, 0x2830, {0x3fff0000,0,0,0}, 2048, 1, 0, 58, 112, 24, true, false, false },
 };
 
 static int g_mock_fds[32];
@@ -224,6 +228,8 @@ int ioctl(int fd, int req, ...) {
         {
             uint64_t *m = arg;
             if (m[0] == 0 || (m[3] & 0xF) == 0) { errno = EINVAL; return -1; }
+            if (mp->reject_coherent_local && (m[3] & 0x0800ULL)) { errno = EINVAL; return -1; }
+            if (mp->reject_exec_init && (m[3] == 0x17ULL)) { errno = EINVAL; return -1; }
             m[1] = __sync_fetch_and_add(&g_next_va, (m[0] + 1) * 4096ULL);
         }
         return 0;
@@ -247,7 +253,7 @@ int ioctl(int fd, int req, ...) {
         if (sz != 32) { errno = ENOTTY; return -1; }
         return 0;
     case 38: /* MEM_EXEC_INIT (8B) */
-        if (sz != 8) { errno = ENOTTY; return -1; }
+        if (sz != 8 || mp->reject_exec_init) { errno = ENOTTY; return -1; }
         return 0;
     case 2:  /* JOB_SUBMIT (16B) */
         if (sz != 16 || mp->is_csf) { errno = ENOTTY; return -1; }

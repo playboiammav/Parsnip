@@ -4,6 +4,14 @@ All notable changes to **Parsnip** are documented here in reverse-chronological 
 
 ---
 
+## `v0.1.0-alpha.2` (Pre-release)
+- **Fixed** `KBASE_SEQ_RING` (`2048`) wraparound in `kbase_kmod.c` that caused repeated `8.0s` watchdog stalls (`PARSNIP_WATCHDOG_MS=8000`) once total submits exceeded `2048`; widened ring to `16384` and added a monotonic `g_completed_watermark`.
+- **Fixed** `VK_EXT_memory_budget` (`panvk_physical_device.c`) and `parsnip_stats.txt` (`kbase_kmod.c`) underreporting VRAM budget on Android devices with cached background apps; expanded `kbase_bo_pool` to 22 POT + 1.5x half-step buckets (`4 KiB`–`8 MiB`) with VMA liveness re-check on hit.
+- **Fixed** swapchain AFBC-vs-linear layout mismatch in `vk_android.c` (`setup_gralloc0_usage` / `GetSwapchainGrallocUsage2ANDROID` now request CPU read/write usage when `USE_IMAPPER4_METADATA_API` is absent) and fixed `v9` JM scissor 32-bit overflow, indirect-draw `first_tiler` tracking, and viewport Z bounds in `jm/panvk_vX_cmd_draw.c`.
+- **Fixed** Witcher 3 Native `SIGSEGV` on `memoryType 1` (`DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT`): `panvk_AllocateMemory()` now uses direct `/dev/mali0` `SAME_VA` BOs for standard host-visible allocations (reserving `dma-buf` for exportable or `VK_EXT_map_memory_placed` allocations), initialized `kbo->dmabuf_fd = -1` before `KBASE_IOCTL_MEM_IMPORT` to prevent closing `fd 0` on import failure, and added bounds checking in `panvk_MapMemory2KHR()`.
+- **Fixed** Samsung Galaxy A50 (`Exynos 9610`, `Mali-G72 MP3`, Bifrost `v6`, kernel 4.14, Android 11) crash in ARMSX2: added `BASE_MEM_COHERENT_LOCAL`-free (`0x200f`) and `EXEC_SAME_VA` (`0x2017`) fallbacks in `kbase_kmod_bo_alloc()` and `kbase_probe_atom_layout_once()` when kernel 4.14 rejects `0x280f` (`EINVAL`) or `KBASE_IOCTL_MEM_EXEC_INIT` (`ENOTTY`), and guarded `fs == NULL` in `jm/panvk_vX_cmd_draw.c` (`v6`/`v7`).
+- **Added** `tests/test_alpha2_user_reports.c` (real-silicon BC1 + 32 MiB persistent `memoryType 1` ring + 2601-submit wraparound + linear Gralloc + budget suite) and `exynos9610_g72_v6_a11` strict mock profile (`17/17` mock profiles PASS).
+
 ## `v0.1.0-alpha.1` (Pre-release)
 - **Fixed** `panvk_priv_bo_destroy()`, `panvk_host_copy.c`, and `panvk_image.c` calling `os_munmap()` on `kbase` `SAME_VA` BOs before `pan_kmod_bo_put()`, which caused `SIGSEGV (SEGV_MAPERR)` in `write_combined_image_sampler()` when `PARSNIP_BO_POOL=1` recycled an unmapped VMA; added `msync(..., MS_ASYNC)` VMA-liveness guard in `kbase_kmod_bo_free()`.
 - **Fixed** NULL dereference in `panvk_per_arch(blend_emit_descs)` (`panvk_vX_blend.c`) when `fs == NULL` during depth-only / Z-prepass / shadow-map draws (`v6–v14`).

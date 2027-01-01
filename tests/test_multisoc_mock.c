@@ -98,6 +98,24 @@ int main(int argc, char **argv) {
         fprintf(stderr, "[%s] vkCreateComputePipelines failed: %d\n", prof, pres); return 1;
     }
 
+    /* Exercise memoryType 1 (DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT) alloc/map/write/unmap */
+    PFN_vkAllocateMemory pAlloc = (PFN_vkAllocateMemory)pGDPA(dev, "vkAllocateMemory");
+    PFN_vkMapMemory pMap = (PFN_vkMapMemory)pGDPA(dev, "vkMapMemory");
+    PFN_vkUnmapMemory pUnmap = (PFN_vkUnmapMemory)pGDPA(dev, "vkUnmapMemory");
+    PFN_vkFreeMemory pFree = (PFN_vkFreeMemory)pGDPA(dev, "vkFreeMemory");
+    VkMemoryAllocateInfo mai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = 2 * 1024 * 1024, .memoryTypeIndex = 1 };
+    VkDeviceMemory tmem = VK_NULL_HANDLE;
+    if (pAlloc(dev, &mai, NULL, &tmem) != VK_SUCCESS) {
+        fprintf(stderr, "[%s] vkAllocateMemory(type 1) failed\n", prof); return 1;
+    }
+    void *mapped = NULL;
+    if (pMap(dev, tmem, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS || !mapped) {
+        fprintf(stderr, "[%s] vkMapMemory(type 1) failed\n", prof); return 1;
+    }
+    memset(mapped, 0xA5, 4096);
+    pUnmap(dev, tmem);
+    pFree(dev, tmem, NULL);
+
     int ir_val = -1;
     const char *irf = getenv("PARSNIP_MOCK_IR_FILE");
     if (irf && irf[0]) { FILE *fp = fopen(irf, "r"); if (fp) { fscanf(fp, "%d", &ir_val); fclose(fp); } }
